@@ -4,9 +4,9 @@ import secrets
 from datetime import datetime, timezone, timedelta
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from ..core.db import get_connection
-from ..core.security import get_current_user
+from ..core.security import get_current_user, hash_password
 from ..core.permissions import require_manager
 from ..core.audit import log_audit
 
@@ -20,6 +20,7 @@ class UserCreate(BaseModel):
     can_procure: Optional[bool] = False
     can_receive: Optional[bool] = False
     phone: Optional[str] = None
+    password: Optional[str] = Field(default=None, min_length=8, max_length=256)
 
 class UserUpdate(BaseModel):
     full_name: Optional[str] = None
@@ -60,9 +61,15 @@ def create_user(payload: UserCreate, request: Request, user: dict = Depends(get_
 
     user_id = f"user-{uuid.uuid4().hex[:8]}"
     now = datetime.now(timezone.utc).isoformat()
-    invite_token = secrets.token_urlsafe(32)
-    invite_hash = hashlib.sha256(invite_token.encode("utf-8")).hexdigest()
-    invite_expires = (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat()
+    invite_token = None
+    invite_hash = None
+    invite_expires = None
+    initial_password_hash = hash_password(payload.password) if payload.password else None
+    account_status = "active" if initial_password_hash else "invited"
+    if not initial_password_hash:
+        invite_token = secrets.token_urlsafe(32)
+        invite_hash = hashlib.sha256(invite_token.encode("utf-8")).hexdigest()
+        invite_expires = (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat()
 
     with conn:
         conn.execute("""
@@ -70,16 +77,17 @@ def create_user(payload: UserCreate, request: Request, user: dict = Depends(get_
             id, email, full_name, role, department_id, status,
             can_procure, can_receive, phone, password_hash,
             invited_by, invited_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, 'invited', ?, ?, ?, NULL, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
-            user_id, email, payload.full_name, payload.role, payload.department_id,
+            user_id, email, payload.full_name, payload.role, payload.department_id, account_status,
             1 if payload.can_procure else 0,
             1 if payload.can_receive else 0,
-            payload.phone,
+            payload.phone, initial_password_hash,
             user["id"], now, now, now
         ))
-        conn.execute("INSERT INTO invitation_tokens (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
-                     (invite_hash, user_id, invite_expires, now))
+        if invite_hash:
+            conn.execute("INSERT INTO invitation_tokens (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
+                         (invite_hash, user_id, invite_expires, now))
 
     log_audit(
         action="user.create",
@@ -87,12 +95,13 @@ def create_user(payload: UserCreate, request: Request, user: dict = Depends(get_
         entity_id=user_id,
         actor_id=user["id"],
         actor_email=user["email"],
-        after_data=payload.model_dump(),
+        after_data=payload.model_dump(exclude={"password"}),
         ip=request.client.host if request.client else None
     )
 
     return {"status": "success", "id": user_id, "invite_token": invite_token,
-            "message": "User invited. Share the one-time setup code securely; it expires in 24 hours."}
+            "message": "User created with the supplied password." if initial_password_hash else
+                       "User invited. Share the one-time setup code securely; it expires in 24 hours."}
 
 @router.patch("/{user_id}")
 def update_user(user_id: str, payload: UserUpdate, request: Request, user: dict = Depends(get_current_user)):

@@ -1584,6 +1584,11 @@ window.openInviteUserModal = async function() {
           </select>
         </div>
       </div>
+      <div class="form-group">
+        <label class="form-label" for="u-password">Set Password (optional)</label>
+        <input type="password" id="u-password" class="form-input" minlength="8" maxlength="256" autocomplete="new-password" placeholder="At least 8 characters">
+        <small style="color:#64748b;">Set a password now, or leave blank to create an invitation link for the user to set one.</small>
+      </div>
       <div style="background:#f8fafc; padding:12px; border-radius:6px; margin-bottom:16px;">
         <div style="font-weight:600; font-size:12px; margin-bottom:6px;">Per-User Capability Flags (§2.2):</div>
         <label style="display:flex; align-items:center; gap:8px; font-size:12px; margin-bottom:4px;">
@@ -1608,15 +1613,20 @@ window.openInviteUserModal = async function() {
     const department_id = document.getElementById("u-dept").value;
     const can_procure = document.getElementById("u-can-procure").checked;
     const can_receive = document.getElementById("u-can-receive").checked;
+    const password = document.getElementById("u-password").value;
 
     try {
       const result = await apiRequest("/api/v1/users", {
         method: "POST",
-        body: JSON.stringify({ full_name, email, role, department_id, can_procure, can_receive })
+        body: JSON.stringify({ full_name, email, role, department_id, can_procure, can_receive, ...(password ? { password } : {}) })
       });
-      const inviteUrl = `${location.origin}/accept-invitation#token=${encodeURIComponent(result.invite_token)}`;
-      window.prompt("Copy this one-time invitation link and share it securely (expires in 24 hours):", inviteUrl);
-      showToast("Invitation created. The setup link is shown in the copy dialog.", "success");
+      if (result.invite_token) {
+        const inviteUrl = `${location.origin}/accept-invitation#token=${encodeURIComponent(result.invite_token)}`;
+        window.prompt("Copy this one-time invitation link and share it securely (expires in 24 hours):", inviteUrl);
+        showToast("Invitation created. The setup link is shown in the copy dialog.", "success");
+      } else {
+        showToast("User created and can sign in with the password you set.", "success");
+      }
       closeModal();
       renderCurrentPage();
     } catch (err) {}
