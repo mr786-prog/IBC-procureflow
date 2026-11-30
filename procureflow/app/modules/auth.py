@@ -289,6 +289,30 @@ def login(payload: LoginRequest, response: Response, request: Request):
     cursor.execute("SELECT * FROM profiles WHERE lower(email) = ?", (email,))
     user_row = cursor.fetchone()
 
+    # A bootstrap manager may be configured after the database was first
+    # initialized (common when setting Render secrets on an existing service).
+    # Provision that one account lazily, but only when the submitted password
+    # matches the configured secret. Other emails still require an invitation.
+    if (
+        not user_row
+        and settings.BOOTSTRAP_MANAGER_EMAIL
+        and email == settings.BOOTSTRAP_MANAGER_EMAIL
+        and settings.BOOTSTRAP_MANAGER_PASSWORD
+        and payload.password == settings.BOOTSTRAP_MANAGER_PASSWORD
+    ):
+        now_iso = datetime.now(timezone.utc).isoformat()
+        manager_id = f"bootstrap-{hashlib.sha256(email.encode()).hexdigest()[:24]}"
+        with conn:
+            conn.execute(
+                """INSERT OR IGNORE INTO profiles (
+                    id, email, full_name, role, department_id, status,
+                    can_procure, can_receive, password_hash, created_at, updated_at
+                ) VALUES (?, ?, ?, 'manager', 'dept-6', 'active', 1, 1, ?, ?, ?)""",
+                (manager_id, email, email.split("@")[0], hash_password(payload.password), now_iso, now_iso),
+            )
+        cursor.execute("SELECT * FROM profiles WHERE lower(email) = ?", (email,))
+        user_row = cursor.fetchone()
+
     if not user_row:
         _login_rate_limited(rate_key, record=True)
         _login_rate_limited(ip_key, record=True, limit=40)
