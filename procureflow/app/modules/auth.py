@@ -291,14 +291,15 @@ def login(payload: LoginRequest, response: Response, request: Request):
 
     # A bootstrap manager may be configured after the database was first
     # initialized (common when setting Render secrets on an existing service).
-    # Provision that one account lazily, but only when the submitted password
-    # matches the configured secret. Other emails still require an invitation.
+    # Provision that one account lazily if secrets were added after the database
+    # was initialized. The configured password is hashed here; authentication
+    # below still verifies the password submitted by the user. Other emails
+    # still require an invitation.
     if (
         not user_row
         and settings.BOOTSTRAP_MANAGER_EMAIL
         and email == settings.BOOTSTRAP_MANAGER_EMAIL
         and settings.BOOTSTRAP_MANAGER_PASSWORD
-        and payload.password == settings.BOOTSTRAP_MANAGER_PASSWORD
     ):
         now_iso = datetime.now(timezone.utc).isoformat()
         manager_id = f"bootstrap-{hashlib.sha256(email.encode()).hexdigest()[:24]}"
@@ -308,7 +309,7 @@ def login(payload: LoginRequest, response: Response, request: Request):
                     id, email, full_name, role, department_id, status,
                     can_procure, can_receive, password_hash, created_at, updated_at
                 ) VALUES (?, ?, ?, 'manager', 'dept-6', 'active', 1, 1, ?, ?, ?)""",
-                (manager_id, email, email.split("@")[0], hash_password(payload.password), now_iso, now_iso),
+                (manager_id, email, email.split("@")[0], hash_password(settings.BOOTSTRAP_MANAGER_PASSWORD), now_iso, now_iso),
             )
         cursor.execute("SELECT * FROM profiles WHERE lower(email) = ?", (email,))
         user_row = cursor.fetchone()
