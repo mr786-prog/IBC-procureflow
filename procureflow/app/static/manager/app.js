@@ -579,7 +579,7 @@ async function renderItems(container) {
   container.innerHTML = `
     <div class="page-header">
       <div style="display:flex;align-items:center;gap:8px;"><input type="text" id="items-search" class="form-input" style="max-width:300px;" placeholder="Search SKU, name, part #..." oninput="searchItems(this.value)">${exportButtons('items')}</div>
-      <button class="btn btn-primary" onclick="openAddItemModal()">+ Add New Item</button>
+      <div style="display:flex;gap:8px;"><button class="btn btn-secondary" onclick="syncItemsFromZoho()">↻ Sync from Zoho</button><button class="btn btn-primary" onclick="openAddItemModal()">+ Add New Item</button></div>
     </div>
 
     <div class="card">
@@ -614,6 +614,15 @@ async function renderItems(container) {
     </div>
   `;
 }
+
+window.syncItemsFromZoho = async function() {
+  try {
+    const result = await apiRequest("/api/v1/items/sync-zoho", { method: "POST" });
+    showToast(`Zoho sync complete: ${result.created} added, ${result.updated} updated`, "success");
+    currentPage = "items";
+    renderCurrentPage();
+  } catch (_) {}
+};
 
 // 8. VENDORS MASTER
 async function renderVendors(container) {
@@ -847,6 +856,12 @@ async function renderSettings(container) {
           <button type="submit" class="btn btn-primary">Update Password</button>
         </form>
       </div>
+    </div>
+
+    <div class="card" style="margin-bottom:20px;">
+      <h3 style="margin-bottom:8px;">Zoho Inventory</h3>
+      <p style="color:#64748b;margin-bottom:14px;">Zoho is the master item catalogue. Connect it before syncing items.</p>
+      <a class="btn btn-secondary" href="/api/v1/auth/zoho/login">Connect / Reconnect Zoho</a>
     </div>
 
     <!-- Bottom Row: Company Settings & Departments -->

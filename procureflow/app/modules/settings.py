@@ -21,7 +21,8 @@ def get_app_settings(user: dict = Depends(get_current_user)):
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute("SELECT key, value FROM app_settings")
-    return {row[0]: row[1] for row in cursor.fetchall()}
+    protected = {"zoho_access_token", "zoho_refresh_token"}
+    return {row[0]: row[1] for row in cursor.fetchall() if row[0] not in protected}
 
 @router.post("")
 def update_app_settings(payload: Dict[str, str], user: dict = Depends(get_current_user)):

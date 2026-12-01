@@ -7,6 +7,7 @@ from ..core.db import get_connection
 from ..core.security import get_current_user
 from ..core.permissions import require_manager, require_procure_access
 from ..core.audit import log_audit
+from ..core.zoho import maybe_sync_zoho_items, sync_zoho_items
 
 router = APIRouter(prefix="/api/v1", tags=["masters"])
 
@@ -56,6 +57,7 @@ def list_items(
     active_only: bool = True,
     user: dict = Depends(get_current_user)
 ):
+    maybe_sync_zoho_items()
     conn = get_connection()
     cursor = conn.cursor()
     
@@ -83,6 +85,11 @@ def list_items(
         items.append(d)
         
     return items
+
+@router.post("/items/sync-zoho")
+def sync_items_from_zoho(user: dict = Depends(get_current_user)):
+    require_manager(user)
+    return sync_zoho_items()
 
 @router.post("/items")
 def create_item(payload: ItemCreate, request: Request, user: dict = Depends(get_current_user)):
