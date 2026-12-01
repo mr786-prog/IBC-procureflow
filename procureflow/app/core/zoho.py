@@ -73,7 +73,7 @@ def sync_zoho_items() -> dict[str, Any]:
     conn = get_connection()
     try:
         access_token = _access_token(conn)
-        page, created, updated = 1, 0, 0
+        page, created, updated, active_count, inactive_count = 1, 0, 0, 0, 0
         now = datetime.now(timezone.utc).isoformat()
         while True:
             response = requests.get(
@@ -93,6 +93,10 @@ def sync_zoho_items() -> dict[str, Any]:
                 break
             for item in items:
                 values = _zoho_item(item, now)
+                if values[11]:
+                    active_count += 1
+                else:
+                    inactive_count += 1
                 existing = conn.execute("SELECT id FROM items WHERE zoho_item_id = ?", (values[1],)).fetchone()
                 try:
                     conn.execute(
@@ -129,7 +133,10 @@ def sync_zoho_items() -> dict[str, Any]:
             page += 1
         _save_setting(conn, "zoho_items_last_sync", now)
         conn.commit()
-        return {"status": "success", "created": created, "updated": updated, "pages": page}
+        return {
+            "status": "success", "created": created, "updated": updated, "pages": page,
+            "active": active_count, "inactive": inactive_count,
+        }
     finally:
         conn.close()
 

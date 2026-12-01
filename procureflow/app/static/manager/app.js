@@ -574,7 +574,7 @@ async function renderGRNs(container) {
 
 // 7. ITEMS MASTER
 async function renderItems(container) {
-  const items = await apiRequest("/api/v1/items");
+  const items = await apiRequest("/api/v1/items?active_only=false");
 
   container.innerHTML = `
     <div class="page-header">
@@ -618,7 +618,7 @@ async function renderItems(container) {
 window.syncItemsFromZoho = async function() {
   try {
     const result = await apiRequest("/api/v1/items/sync-zoho", { method: "POST" });
-    showToast(`Zoho sync complete: ${result.created} added, ${result.updated} updated`, "success");
+    showToast(`Zoho sync complete: ${result.created} added, ${result.updated} updated (${result.active} active, ${result.inactive} inactive)`, "success");
     currentPage = "items";
     renderCurrentPage();
   } catch (_) {}
