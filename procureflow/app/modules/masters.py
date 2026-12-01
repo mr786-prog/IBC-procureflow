@@ -8,6 +8,7 @@ from ..core.security import get_current_user
 from ..core.permissions import require_manager, require_procure_access
 from ..core.audit import log_audit
 from ..core.zoho import maybe_sync_zoho_items, sync_zoho_items
+from ..config import settings
 
 router = APIRouter(prefix="/api/v1", tags=["masters"])
 
