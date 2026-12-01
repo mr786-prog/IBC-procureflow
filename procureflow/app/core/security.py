@@ -182,13 +182,16 @@ def get_current_user_from_token(token: Optional[str]) -> Optional[dict]:
         if user_dict["status"] != "active":
             return None
 
-        # Slide the expiry window
-        new_expires = (now + timedelta(minutes=idle_minutes)).isoformat()
-        with conn:
-            conn.execute(
-                "UPDATE sessions SET expires_at = ?, last_activity = ? WHERE token = ?",
-                (new_expires, now.isoformat(), hash_session_token(token)),
-            )
+        # Refresh at most once per minute. Updating this row on every API call
+        # adds a database write to every page load, even when the session was
+        # just refreshed moments ago.
+        if now - last_activity >= timedelta(minutes=1):
+            new_expires = (now + timedelta(minutes=idle_minutes)).isoformat()
+            with conn:
+                conn.execute(
+                    "UPDATE sessions SET expires_at = ?, last_activity = ? WHERE token = ?",
+                    (new_expires, now.isoformat(), hash_session_token(token)),
+                )
 
         return user_dict
 

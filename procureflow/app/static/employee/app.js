@@ -1,4 +1,4 @@
-import { apiRequest, fetchCurrentUser, showToast } from "/static/shared/js/api.js?v=lr-workflow-20261126";
+import { apiRequest, fetchCurrentUser, showToast } from "/static/shared/js/api.js?v=render-fast-20261201";
 import { formatDate, formatDateTime, formatCurrency, renderStatusBadge } from "/static/shared/js/format.js";
 
 function exportButtons(entity) {
@@ -7,6 +7,7 @@ function exportButtons(entity) {
 
 let currentUser = null;
 let currentPage = "dashboard";
+let pageRenderSequence = 0;
 
 function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, char => ({
@@ -60,7 +61,25 @@ document.addEventListener("DOMContentLoaded", async () => {
 async function renderCurrentPage() {
   const container = document.getElementById("page-container");
   const title = document.getElementById("current-page-title");
-  container.innerHTML = `<div style="padding:20px; color:#64748b;">Loading ${currentPage}...</div>`;
+  const page = currentPage;
+  const sequence = ++pageRenderSequence;
+  window.__pageLoadController?.abort();
+  window.__pageLoadController = new AbortController();
+  const titles = {
+    dashboard: "My Dashboard", "new-requisition": "Raise New Purchase Requisition",
+    "my-requisitions": "My Requisitions History", enquiries: "Enquiries & Quotes",
+    pos: "Purchase Orders", grns: "Goods Receipt Notes", lrs: "Lorry Receipts & Transport Payments",
+    catalogue: "Item Catalogue", notifications: "My Notifications", profile: "My Profile & Permissions"
+  };
+  title.textContent = titles[page] || "Loading";
+  container.innerHTML = `
+    <div aria-busy="true" aria-label="Loading ${escapeHtml(page)}" class="page-loading-view">
+      <div class="page-header"><div style="height:22px;width:180px;background:#e9eef5;border-radius:6px"></div><div style="height:36px;width:120px;background:#e9eef5;border-radius:6px"></div></div>
+      ${page === "dashboard" ? `<div class="metrics-grid">${Array.from({length:4}, () => `<div class="metric-card"><div style="height:12px;width:65%;background:#e9eef5;border-radius:6px"></div><div style="height:28px;width:38%;background:#e9eef5;border-radius:6px;margin-top:16px"></div></div>`).join("")}</div>` : ""}
+      <div class="card"><div style="height:18px;width:32%;background:#e9eef5;border-radius:6px;margin-bottom:22px"></div>
+        ${Array.from({length:6}, () => `<div style="height:14px;background:#f0f3f7;border-radius:6px;margin:15px 0"></div>`).join("")}
+      </div>
+    </div>`;
 
   try {
     switch (currentPage) {
@@ -105,10 +124,12 @@ async function renderCurrentPage() {
         await renderProfile(container);
         break;
     }
-    const exportEntity = { "my-requisitions": "requisitions", enquiries: "enquiries", pos: "purchase-orders", grns: "grns", lrs: "lrs", catalogue: "items" }[currentPage];
+    if (sequence !== pageRenderSequence) return;
+    const exportEntity = { "my-requisitions": "requisitions", enquiries: "enquiries", pos: "purchase-orders", grns: "grns", lrs: "lrs", catalogue: "items" }[page];
     const pageHeader = container.querySelector(".page-header");
     if (exportEntity && pageHeader) pageHeader.insertAdjacentHTML("afterbegin", `<div>${exportButtons(exportEntity)}</div>`);
   } catch (err) {
+    if (sequence !== pageRenderSequence || err.name === "AbortError") return;
     container.innerHTML = `<div class="card" style="color:var(--color-danger);">Error: ${escapeHtml(err.message)}</div>`;
   }
 }
@@ -208,8 +229,10 @@ window.loadEmployeeGRNLines=async function(poId){if(!poId)return;const po=await 
 
 // 1. DASHBOARD
 async function renderDashboard(container) {
-  const myPRs = await apiRequest("/api/v1/requisitions");
-  const notifs = await apiRequest("/api/v1/notifications");
+  const [myPRs, notifs] = await Promise.all([
+    apiRequest("/api/v1/requisitions"),
+    apiRequest("/api/v1/notifications")
+  ]);
 
   const unreadNotifs = notifs.filter(n => !n.read_at).length;
   const badge = document.getElementById("badge-emp-notif");
@@ -279,8 +302,10 @@ async function renderDashboard(container) {
 
 // 2. NEW REQUISITION FORM
 async function renderNewRequisition(container) {
-  const depts = await apiRequest("/api/v1/departments");
-  const items = await apiRequest("/api/v1/items");
+  const [depts, items] = await Promise.all([
+    apiRequest("/api/v1/departments"),
+    apiRequest("/api/v1/items")
+  ]);
   window.employeeCatalogItems = items;
 
   container.innerHTML = `

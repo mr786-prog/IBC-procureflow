@@ -1,4 +1,4 @@
-import { apiRequest, fetchCurrentUser, showToast } from "/static/shared/js/api.js?v=lr-workflow-20261126";
+import { apiRequest, fetchCurrentUser, showToast } from "/static/shared/js/api.js?v=render-fast-20261201";
 import { formatCurrency, formatDate, formatDateTime, renderStatusBadge } from "/static/shared/js/format.js";
 
 function exportButtons(entity) {
@@ -7,6 +7,7 @@ function exportButtons(entity) {
 
 let currentUser = null;
 let currentPage = "dashboard";
+let pageRenderSequence = 0;
 
 function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, char => ({
@@ -76,7 +77,27 @@ document.addEventListener("DOMContentLoaded", async () => {
 async function renderCurrentPage() {
   const container = document.getElementById("page-container");
   const title = document.getElementById("current-page-title");
-  container.innerHTML = `<div style="padding:20px; color:#64748b;">Loading ${currentPage}...</div>`;
+  const page = currentPage;
+  const sequence = ++pageRenderSequence;
+  window.__pageLoadController?.abort();
+  window.__pageLoadController = new AbortController();
+  const titles = {
+    dashboard: "Dashboard Overview", approvals: "Approvals Inbox",
+    requisitions: "Purchase Requisitions (PR)", enquiries: "Enquiries & Multi-Vendor Quotes",
+    pos: "Purchase Orders (PO)", grns: "Goods Receipt Notes (GRN)",
+    items: "Items Master", vendors: "Vendors Master", reports: "Reports & Analytics",
+    lrs: "Lorry Receipts & Transport Payments", team: "Team & Access Control",
+    settings: "System Settings", audit: "Audit Trail"
+  };
+  title.textContent = titles[page] || "Loading";
+  container.innerHTML = `
+    <div aria-busy="true" aria-label="Loading ${escapeHtml(page)}" class="page-loading-view">
+      <div class="page-header"><div style="height:22px;width:180px;background:#e9eef5;border-radius:6px"></div><div style="height:36px;width:120px;background:#e9eef5;border-radius:6px"></div></div>
+      ${page === "dashboard" ? `<div class="metrics-grid">${Array.from({length:4}, () => `<div class="metric-card"><div style="height:12px;width:65%;background:#e9eef5;border-radius:6px"></div><div style="height:28px;width:38%;background:#e9eef5;border-radius:6px;margin-top:16px"></div></div>`).join("")}</div>` : ""}
+      <div class="card"><div style="height:18px;width:32%;background:#e9eef5;border-radius:6px;margin-bottom:22px"></div>
+        ${Array.from({length:6}, () => `<div style="height:14px;background:#f0f3f7;border-radius:6px;margin:15px 0"></div>`).join("")}
+      </div>
+    </div>`;
 
   try {
     switch (currentPage) {
@@ -133,19 +154,23 @@ async function renderCurrentPage() {
         await renderAudit(container);
         break;
     }
-    const exportEntity = { requisitions: "requisitions", enquiries: "enquiries", pos: "purchase-orders", grns: "grns", items: "items", vendors: "vendors", lrs: "lrs", team: "users", audit: "audit" }[currentPage];
+    if (sequence !== pageRenderSequence) return;
+    const exportEntity = { requisitions: "requisitions", enquiries: "enquiries", pos: "purchase-orders", grns: "grns", items: "items", vendors: "vendors", lrs: "lrs", team: "users", audit: "audit" }[page];
     const pageHeader = container.querySelector(".page-header");
     if (exportEntity && pageHeader && !pageHeader.innerHTML.includes("/api/v1/exports/")) pageHeader.insertAdjacentHTML("afterbegin", `<div>${exportButtons(exportEntity)}</div>`);
   } catch (err) {
+    if (sequence !== pageRenderSequence || err.name === "AbortError") return;
     container.innerHTML = `<div class="card" style="color:var(--color-danger);">Error loading page: ${escapeHtml(err.message)}</div>`;
   }
 }
 
 // 1. DASHBOARD
 async function renderDashboard(container) {
-  const summary = await apiRequest("/api/v1/reports/summary");
-  const prs = await apiRequest("/api/v1/requisitions?status=submitted");
-  const pos = await apiRequest("/api/v1/purchase-orders?status=pending_approval");
+  const [summary, prs, pos] = await Promise.all([
+    apiRequest("/api/v1/reports/summary"),
+    apiRequest("/api/v1/requisitions?status=submitted"),
+    apiRequest("/api/v1/purchase-orders?status=pending_approval")
+  ]);
 
   const totalPending = (summary.prs_to_approve || 0) + (summary.pos_to_approve || 0);
   const badge = document.getElementById("badge-inbox-count");
@@ -239,8 +264,10 @@ async function renderDashboard(container) {
 
 // 2. APPROVALS INBOX
 async function renderApprovals(container) {
-  const prs = await apiRequest("/api/v1/requisitions?status=submitted");
-  const pos = await apiRequest("/api/v1/purchase-orders?status=pending_approval");
+  const [prs, pos] = await Promise.all([
+    apiRequest("/api/v1/requisitions?status=submitted"),
+    apiRequest("/api/v1/purchase-orders?status=pending_approval")
+  ]);
 
   container.innerHTML = `
     <div class="card">
@@ -769,8 +796,10 @@ async function renderTeam(container) {
 
 // 11. SETTINGS
 async function renderSettings(container) {
-  const settings = await apiRequest("/api/v1/settings");
-  const depts = await apiRequest("/api/v1/departments");
+  const [settings, depts] = await Promise.all([
+    apiRequest("/api/v1/settings"),
+    apiRequest("/api/v1/departments")
+  ]);
 
   container.innerHTML = `
     <!-- Top Row: My Profile & Password Change -->
@@ -1051,8 +1080,10 @@ window.confirmRejectPR = async function(prId) {
 
 // CREATE PO MODAL
 window.openCreatePOModal = async function() {
-  const vendors = await apiRequest("/api/v1/vendors");
-  const items = await apiRequest("/api/v1/items");
+  const [vendors, items] = await Promise.all([
+    apiRequest("/api/v1/vendors"),
+    apiRequest("/api/v1/items")
+  ]);
 
   openModal("Create Purchase Order", `
     <form id="create-po-form">
@@ -1556,7 +1587,6 @@ window.openAddVendorModal = function() {
 
 // INVITE USER MODAL
 window.openInviteUserModal = async function() {
-  const depts = await apiRequest("/api/v1/departments");
   openModal("Invite / Add User", `
     <form id="invite-user-form">
       <div class="form-grid-2">
@@ -1580,7 +1610,7 @@ window.openInviteUserModal = async function() {
         <div class="form-group">
           <label class="form-label">Department</label>
           <select id="u-dept" class="form-select">
-            ${depts.map(d => `<option value="${escapeHtml(d.id)}">${escapeHtml(d.name)}</option>`).join("")}
+            <option value="">Loading departments…</option>
           </select>
         </div>
       </div>
@@ -1607,10 +1637,13 @@ window.openInviteUserModal = async function() {
 
   document.getElementById("invite-user-form").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const submitButton = e.currentTarget.querySelector('button[type="submit"]');
+    submitButton.disabled = true;
+    submitButton.textContent = "Creating…";
     const full_name = document.getElementById("u-name").value;
     const email = document.getElementById("u-email").value;
     const role = document.getElementById("u-role").value;
-    const department_id = document.getElementById("u-dept").value;
+    const department_id = document.getElementById("u-dept").value || null;
     const can_procure = document.getElementById("u-can-procure").checked;
     const can_receive = document.getElementById("u-can-receive").checked;
     const password = document.getElementById("u-password").value;
@@ -1629,7 +1662,27 @@ window.openInviteUserModal = async function() {
       }
       closeModal();
       renderCurrentPage();
-    } catch (err) {}
+    } catch (err) {
+      if (submitButton.isConnected) {
+        submitButton.disabled = false;
+        submitButton.textContent = "Add User";
+      }
+    }
+  });
+
+  // Show the form immediately; department data can fill in while the user types.
+  const departmentSelect = document.getElementById("u-dept");
+  apiRequest("/api/v1/departments").then(depts => {
+    departmentSelect.replaceChildren(...depts.map(dept => {
+      const option = document.createElement("option");
+      option.value = dept.id;
+      option.textContent = dept.name;
+      return option;
+    }));
+  }).catch(() => {
+    if (departmentSelect.isConnected) {
+      departmentSelect.replaceChildren(new Option("Department unavailable", ""));
+    }
   });
 };
 

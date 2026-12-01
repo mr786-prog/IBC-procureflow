@@ -10,6 +10,9 @@ export async function apiRequest(url, options = {}) {
 
   const response = await fetch(url, {
     ...options,
+    signal: options.signal || ((options.method || "GET").toUpperCase() === "GET"
+      ? window.__pageLoadController?.signal
+      : undefined),
     headers: {
       ...defaultHeaders,
       ...(options.headers || {})

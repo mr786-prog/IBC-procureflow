@@ -10,15 +10,18 @@ Provides:
   ``INSERT OR IGNORE`` so reruns are safe.
 
 Supabase PostgreSQL is the primary database when ``SUPABASE_DB_URL`` is set.
-After each PostgreSQL commit, the local SQLite mirror is refreshed synchronously.
+The local SQLite recovery mirror refreshes in the background, at most once
+every five minutes, so backup work does not delay user requests.
 """
 
 import hashlib
 import secrets
 import json
+import logging
 import sqlite3
 import re
 import threading
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -67,6 +70,10 @@ if not SQLITE_BACKUP_PATH.is_absolute():
 
 _BACKUP_SYNC_LOCK = threading.Lock()
 _BACKUP_SYNC_STATE = threading.local()
+_BACKUP_SYNC_SCHEDULE_LOCK = threading.Lock()
+_BACKUP_SYNC_LAST_SCHEDULED = 0.0
+_BACKUP_SYNC_INTERVAL_SECONDS = 300
+_logger = logging.getLogger(__name__)
 
 
 @contextmanager
@@ -129,7 +136,7 @@ class PostgresConnection(psycopg2.extensions.connection if psycopg2 else object)
     def commit(self):
         super().commit()
         if not getattr(_BACKUP_SYNC_STATE, "suppressed", False):
-            sync_local_sqlite_mirror(after_commit=True)
+            _schedule_local_sqlite_mirror_sync()
 
     def __exit__(self, exc_type, exc_value, traceback):
         if exc_type is None:
@@ -665,8 +672,30 @@ def init_db(conn=None, *, seed: Optional[bool] = None):
             seed_initial_data(cursor, is_postgres=is_postgres)
 
 
+def _schedule_local_sqlite_mirror_sync() -> None:
+    """Refresh the recovery mirror in the background at most once per five minutes."""
+    global _BACKUP_SYNC_LAST_SCHEDULED
+    if not settings.postgres_enabled:
+        return
+    now = time.monotonic()
+    with _BACKUP_SYNC_SCHEDULE_LOCK:
+        if now - _BACKUP_SYNC_LAST_SCHEDULED < _BACKUP_SYNC_INTERVAL_SECONDS:
+            return
+        _BACKUP_SYNC_LAST_SCHEDULED = now
+    threading.Thread(target=_background_local_sqlite_mirror_sync, daemon=True).start()
+
+
+def _background_local_sqlite_mirror_sync() -> None:
+    try:
+        sync_local_sqlite_mirror(after_commit=True)
+    except Exception:
+        # A backup failure must not turn a successful primary database write
+        # into a slow or failed user request. The next scheduled refresh retries.
+        _logger.exception("Background SQLite recovery mirror refresh failed")
+
+
 def sync_local_sqlite_mirror(*, after_commit: bool = False) -> None:
-    """Refresh the local SQLite mirror after every committed Supabase transaction."""
+    """Refresh the local SQLite recovery mirror from the primary database."""
     if not settings.postgres_enabled or getattr(_BACKUP_SYNC_STATE, "suppressed", False):
         return
     if not _BACKUP_SYNC_LOCK.acquire(blocking=True):
@@ -707,10 +736,10 @@ def sync_local_sqlite_mirror(*, after_commit: bool = False) -> None:
         temporary.replace(SQLITE_BACKUP_PATH)
     except Exception as exc:
         message = (
-            "Supabase committed the change, but the synchronous SQLite backup refresh failed. "
+            "Supabase committed the change, but the SQLite recovery mirror refresh failed. "
             if after_commit else "The local SQLite mirror refresh failed. "
         )
-        raise RuntimeError(message + "The next app startup will retry the full mirror refresh.") from exc
+        raise RuntimeError(message + "A later refresh can retry the full mirror copy.") from exc
     finally:
         if target is not None:
             target.close()
