@@ -63,6 +63,12 @@ def list_items(
     
     query = "SELECT * FROM items WHERE 1=1"
     params = []
+    # Once Zoho is configured, it is the catalogue source of truth. Keep the
+    # old locally-created rows for referential integrity, but never show them
+    # in the active item catalogue.
+    if settings.zoho_enabled and settings.ZOHO_ORGANIZATION_ID:
+        query += " AND source = ?"
+        params.append("zoho")
     if active_only:
         query += " AND active = 1"
     if q:
