@@ -42,6 +42,7 @@ from ..core.security import (
     get_current_user,
     hash_password,
     hash_session_token,
+    invalidate_session_cache,
     verify_password,
 )
 
@@ -161,6 +162,7 @@ def update_me(payload: ProfileUpdateRequest, request: Request, user: dict = Depe
     conn = get_connection()
     with conn:
         conn.execute(f"UPDATE profiles SET {', '.join(updates)} WHERE id = ?", params)
+    invalidate_session_cache(user_id=user["id"])
 
     ip = get_client_ip(request)
     log_audit(
@@ -390,9 +392,11 @@ def logout(response: Response, request: Request, user: dict = Depends(get_curren
     """Revoke the current session and clear the session cookie."""
     token = request.cookies.get(settings.SESSION_COOKIE_NAME)
     if token:
+        token_hash = hash_session_token(token)
         conn = get_connection()
         with conn:
-            conn.execute("DELETE FROM sessions WHERE token = ?", (hash_session_token(token),))
+            conn.execute("DELETE FROM sessions WHERE token = ?", (token_hash,))
+        invalidate_session_cache(token_hash=token_hash)
 
     response.delete_cookie(
         settings.SESSION_COOKIE_NAME,

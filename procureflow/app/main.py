@@ -10,11 +10,12 @@ state-mutating request.
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from .config import settings, BASE_DIR
-from .core.db import init_db
+from .core.db import init_db, request_connection_scope
 from .core.security import get_current_user_from_token, verify_csrf
 
 # ── API routers ────────────────────────────────────────────────────────────────
@@ -46,6 +47,7 @@ app = FastAPI(
     redoc_url=None   if _is_prod else "/redoc",
     openapi_url=None if _is_prod else "/openapi.json",
 )
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 
 # ── Security middleware ────────────────────────────────────────────────────────
@@ -60,43 +62,45 @@ async def security_middleware(request: Request, call_next):
     - Adds common security response headers on all responses.
     - Adds ``Strict-Transport-Security`` in production.
     """
-    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
-        origin = request.headers.get("origin") or request.headers.get("referer")
-        if origin:
-            from urllib.parse import urlsplit
-            origin_netloc = urlsplit(origin).netloc.lower().split(":")[0]
-            host_netloc = request.headers.get("host", "").lower().split(":")[0]
-            if origin_netloc and host_netloc and origin_netloc != host_netloc:
+    with request_connection_scope():
+        if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+            origin = request.headers.get("origin") or request.headers.get("referer")
+            if origin:
+                from urllib.parse import urlsplit
+                origin_netloc = urlsplit(origin).netloc.lower().split(":")[0]
+                host_netloc = request.headers.get("host", "").lower().split(":")[0]
+                if origin_netloc and host_netloc and origin_netloc != host_netloc:
+                    return JSONResponse(
+                        status_code=403,
+                        content={"detail": "Cross-origin request rejected."}
+                    )
+
+            token = request.cookies.get(settings.SESSION_COOKIE_NAME)
+            user  = get_current_user_from_token(token)
+
+            # Paths that are allowed without an active session
+            _open_paths = {
+                "/api/v1/auth/login",
+                "/api/v1/auth/accept-invitation",
+                "/api/v1/auth/google/callback",
+            }
+            _is_open = request.url.path in _open_paths
+            if user:
+                try:
+                    verify_csrf(request, user)
+                except HTTPException as exc:
+                    return JSONResponse(
+                        status_code=exc.status_code,
+                        content={"detail": exc.detail}
+                    )
+                request.state.current_user = user
+            elif not _is_open:
                 return JSONResponse(
-                    status_code=403,
-                    content={"detail": "Cross-origin request rejected."}
+                    status_code=401,
+                    content={"detail": "Authentication required."}
                 )
 
-        token = request.cookies.get(settings.SESSION_COOKIE_NAME)
-        user  = get_current_user_from_token(token)
-
-        # Paths that are allowed without an active session
-        _open_paths = {
-            "/api/v1/auth/login",
-            "/api/v1/auth/accept-invitation",
-            "/api/v1/auth/google/callback",
-        }
-        _is_open = request.url.path in _open_paths
-        if user:
-            try:
-                verify_csrf(request, user)
-            except HTTPException as exc:
-                return JSONResponse(
-                    status_code=exc.status_code,
-                    content={"detail": exc.detail}
-                )
-        elif not _is_open:
-            return JSONResponse(
-                status_code=401,
-                content={"detail": "Authentication required."}
-            )
-
-    response = await call_next(request)
+        response = await call_next(request)
 
     # Security headers
     response.headers.setdefault("X-Content-Type-Options",  "nosniff")

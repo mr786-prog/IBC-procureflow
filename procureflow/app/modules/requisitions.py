@@ -91,14 +91,17 @@ def get_requisition(req_id: str, user: dict = Depends(get_current_user)):
 
 @router.post("")
 def create_requisition(payload: RequisitionCreate, request: Request, user: dict = Depends(get_current_user)):
-    if user["role"] != "employee":
-        raise HTTPException(status_code=403, detail="Purchase requisitions must be created from the employee portal.")
-    if payload.department_id != user.get("department_id"):
+    if user["role"] not in ("employee", "manager"):
+        raise HTTPException(status_code=403, detail="Forbidden.")
+    if user["role"] != "manager" and payload.department_id != user.get("department_id"):
         raise HTTPException(status_code=403, detail="You can only raise requisitions for your assigned department.")
     if not payload.lines:
         raise HTTPException(status_code=422, detail="At least one line item is required.")
         
     conn = get_connection()
+    dept = conn.execute("SELECT id FROM departments WHERE id = ? AND active = 1", (payload.department_id,)).fetchone()
+    if not dept:
+        raise HTTPException(status_code=422, detail="Selected department is invalid or inactive.")
     req_id = f"pr-{uuid.uuid4().hex[:8]}"
     number = generate_document_number("PR", conn)
     now = datetime.now(timezone.utc).isoformat()

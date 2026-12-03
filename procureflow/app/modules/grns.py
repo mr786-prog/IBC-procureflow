@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from ..core.db import get_connection
 from ..core.security import get_current_user
-from ..core.permissions import require_receive_access, require_manager, require_employee_receive_access
+from ..core.permissions import require_receive_access, require_manager
 from ..core.numbering import generate_document_number
 from ..core.audit import log_audit
 
@@ -84,7 +84,7 @@ def get_grn(grn_id: str, user: dict = Depends(get_current_user)):
 
 @router.post("")
 def post_grn(payload: GRNCreate, request: Request, user: dict = Depends(get_current_user)):
-    require_employee_receive_access(user)
+    require_receive_access(user)
     if not payload.lines:
         raise HTTPException(status_code=422, detail="At least one receipt line is required.")
         

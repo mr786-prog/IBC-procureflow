@@ -6,7 +6,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Request
 from pydantic import BaseModel, Field
 from ..core.db import get_connection
-from ..core.security import get_current_user, hash_password
+from ..core.security import get_current_user, hash_password, invalidate_session_cache
 from ..core.permissions import require_manager
 from ..core.audit import log_audit
 
@@ -144,6 +144,7 @@ def update_user(user_id: str, payload: UserUpdate, request: Request, user: dict 
 
     with conn:
         conn.execute(f"UPDATE profiles SET {', '.join(updates)} WHERE id = ?", params)
+    invalidate_session_cache(user_id=user_id)
 
     log_audit(
         action="user.update",
@@ -181,6 +182,7 @@ def deactivate_user(user_id: str, request: Request, user: dict = Depends(get_cur
     with conn:
         conn.execute("UPDATE profiles SET status = 'deactivated', updated_at = ? WHERE id = ?", (now, user_id))
         conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+    invalidate_session_cache(user_id=user_id)
 
     log_audit(
         action="user.deactivate",
@@ -202,6 +204,7 @@ def reactivate_user(user_id: str, request: Request, user: dict = Depends(get_cur
     now = datetime.now(timezone.utc).isoformat()
     with conn:
         conn.execute("UPDATE profiles SET status = 'active', updated_at = ? WHERE id = ?", (now, user_id))
+    invalidate_session_cache(user_id=user_id)
 
     log_audit(
         action="user.reactivate",

@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from ..core.db import get_connection
 from ..core.security import get_current_user
-from ..core.permissions import require_procure_access, require_manager, require_employee_procure_access
+from ..core.permissions import require_procure_access, require_manager
 from ..core.numbering import generate_document_number
 from ..core.audit import log_audit
 
@@ -85,20 +85,29 @@ def get_enquiry(enq_id: str, user: dict = Depends(get_current_user)):
     """, (enq_id,))
     vendors = [dict(vr) for vr in cursor.fetchall()]
     
-    for v in vendors:
-        cursor.execute("SELECT * FROM quote_lines WHERE enquiry_vendor_id = ?", (v["id"],))
-        v["quotes"] = [dict(qr) for qr in cursor.fetchall()]
+    cursor.execute("""
+    SELECT ql.*
+    FROM quote_lines ql
+    JOIN enquiry_vendors ev ON ql.enquiry_vendor_id = ev.id
+    WHERE ev.enquiry_id = ?
+    """, (enq_id,))
+    quotes_by_ev: dict[str, list[dict]] = {}
+    for qr in cursor.fetchall():
+        qd = dict(qr)
         if user["role"] != "manager":
-            for quote in v["quotes"]:
-                quote["quoted_rate"] = None
-                quote["tax_percent"] = None
+            qd["quoted_rate"] = None
+            qd["tax_percent"] = None
+        quotes_by_ev.setdefault(qd["enquiry_vendor_id"], []).append(qd)
+
+    for v in vendors:
+        v["quotes"] = quotes_by_ev.get(v["id"], [])
         
     enq["vendors"] = vendors
     return enq
 
 @router.post("")
 def create_enquiry(payload: EnquiryCreate, request: Request, user: dict = Depends(get_current_user)):
-    require_employee_procure_access(user)
+    require_procure_access(user)
     if not payload.vendor_ids:
         raise HTTPException(status_code=422, detail="Select at least one vendor to invite.")
         
@@ -241,7 +250,7 @@ def award_enquiry_vendor(enq_id: str, payload: AwardVendorRequest, request: Requ
 @router.post("/{enq_id}/convert-to-po")
 def convert_enquiry_to_po(enq_id: str, payload: ConvertEnquiryRequest, request: Request,
                           user: dict = Depends(get_current_user)):
-    require_employee_procure_access(user)
+    require_procure_access(user)
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute("SELECT * FROM enquiries WHERE id = ?", (enq_id,))

@@ -14,6 +14,7 @@ The local SQLite recovery mirror refreshes in the background, at most once
 every five minutes, so backup work does not delay user requests.
 """
 
+import contextvars
 import hashlib
 import secrets
 import json
@@ -35,9 +36,11 @@ from .db_tables import APP_TABLES
 try:
     import psycopg2
     from psycopg2.extras import DictCursor
+    from psycopg2.pool import ThreadedConnectionPool
 except ImportError:  # SQLite-only local installations need no PostgreSQL driver.
     psycopg2 = None
     DictCursor = None
+    ThreadedConnectionPool = None
 
 
 # ── Path resolution ────────────────────────────────────────────────────────────
@@ -74,6 +77,30 @@ _BACKUP_SYNC_SCHEDULE_LOCK = threading.Lock()
 _BACKUP_SYNC_LAST_SCHEDULED = 0.0
 _BACKUP_SYNC_INTERVAL_SECONDS = 300
 _logger = logging.getLogger(__name__)
+
+_PG_POOL = None
+_PG_POOL_URL = None
+_PG_POOL_LOCK = threading.Lock()
+_PG_SCHEMA_ENSURED = False
+_REQUEST_CONNECTIONS: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar(
+    "procureflow_request_connections", default=None
+)
+
+
+@contextmanager
+def request_connection_scope():
+    """Ensure all database connections opened during an HTTP request are closed/returned."""
+    conns: list = []
+    token = _REQUEST_CONNECTIONS.set(conns)
+    try:
+        yield
+    finally:
+        _REQUEST_CONNECTIONS.reset(token)
+        for conn in conns:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 @contextmanager
@@ -122,6 +149,17 @@ class PostgresCursor(DictCursor if DictCursor is not None else object):
         super().execute(query, vars)
         return self
 
+    def executemany(self, query, vars_list):
+        original = query
+        is_ignore_insert = bool(re.match(r"\s*INSERT\s+OR\s+IGNORE\s+INTO\b", original, flags=re.I))
+        if is_ignore_insert:
+            query = re.sub(r"\bINSERT\s+OR\s+IGNORE\s+INTO\b", "INSERT INTO", query, flags=re.I)
+        query = _postgres_sql(query)
+        if is_ignore_insert:
+            query = query.rstrip().rstrip(";") + " ON CONFLICT DO NOTHING"
+        super().executemany(query, vars_list)
+        return self
+
 
 class PostgresConnection(psycopg2.extensions.connection if psycopg2 else object):
     def cursor(self, *args, **kwargs):
@@ -131,6 +169,11 @@ class PostgresConnection(psycopg2.extensions.connection if psycopg2 else object)
     def execute(self, query, vars=None):
         cursor = self.cursor()
         cursor.execute(query, vars)
+        return cursor
+
+    def executemany(self, query, vars_list):
+        cursor = self.cursor()
+        cursor.executemany(query, vars_list)
         return cursor
 
     def commit(self):
@@ -157,44 +200,165 @@ def _table_columns(cursor, table_name: str) -> set[str]:
     return {row[1] for row in cursor.execute(f"PRAGMA table_info({table_name})").fetchall()}
 
 
+class _PooledPostgresConnection:
+    """Proxy around a pooled PostgresConnection that returns it to the pool on close()."""
+
+    def __init__(self, conn: PostgresConnection, pool):
+        self._conn = conn
+        self._pool = pool
+        self._returned = False
+        self._discard = False
+
+    def cursor(self, *args, **kwargs):
+        return self._conn.cursor(*args, **kwargs)
+
+    def execute(self, query, vars=None):
+        return self._conn.execute(query, vars)
+
+    def executemany(self, query, vars_list):
+        return self._conn.executemany(query, vars_list)
+
+    def commit(self):
+        return self._conn.commit()
+
+    def rollback(self):
+        return self._conn.rollback()
+
+    def set_session(self, *args, **kwargs):
+        self._discard = True
+        return self._conn.set_session(*args, **kwargs)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        return self._conn.__exit__(exc_type, exc_value, traceback)
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+    def close(self):
+        if self._returned:
+            return
+        self._returned = True
+        raw = self._conn
+        pool = self._pool
+        try:
+            if not raw.closed and not self._discard:
+                # Reset any lingering open transaction before returning to pool.
+                if raw.info.transaction_status != psycopg2.extensions.TRANSACTION_STATUS_IDLE:
+                    raw.rollback()
+                raw._last_returned_at = time.monotonic()
+                pool.putconn(raw, close=False)
+            else:
+                pool.putconn(raw, close=True)
+        except Exception:
+            try:
+                pool.putconn(raw, close=True)
+            except Exception:
+                pass
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
+
+
+def _get_pg_pool():
+    global _PG_POOL, _PG_POOL_URL, _PG_SCHEMA_ENSURED
+    url = settings.SUPABASE_DB_URL
+    if url.startswith("postgres://"):
+        url = "postgresql://" + url[len("postgres://"):]
+    if urlsplit(url).port == 6543:
+        raise RuntimeError(
+            "Use Supabase direct or session-pooler connection mode. "
+            "Transaction pooling does not preserve this app's private-schema search path."
+        )
+    with _PG_POOL_LOCK:
+        if _PG_POOL is not None and _PG_POOL_URL == url:
+            return _PG_POOL
+        if _PG_POOL is not None:
+            try:
+                _PG_POOL.closeall()
+            except Exception:
+                pass
+        connect_options: dict[str, Any] = {
+            "connection_factory": PostgresConnection,
+            "connect_timeout": 10,
+        }
+        if "sslmode=" not in url.lower():
+            connect_options["sslmode"] = "require"
+        _PG_POOL = ThreadedConnectionPool(1, 20, dsn=url, **connect_options)
+        _PG_POOL_URL = url
+        _PG_SCHEMA_ENSURED = False
+        return _PG_POOL
+
+
+def _borrow_pg_connection():
+    global _PG_SCHEMA_ENSURED
+    pool = _get_pg_pool()
+    for _ in range(3):
+        raw = pool.getconn()
+        if raw.closed:
+            pool.putconn(raw, close=True)
+            continue
+        last_returned = getattr(raw, "_last_returned_at", None)
+        if last_returned is not None and (time.monotonic() - last_returned) > 120:
+            try:
+                with _suppress_backup_sync():
+                    with raw.cursor() as cur:
+                        cur.execute("SELECT 1")
+                    raw.commit()
+            except Exception:
+                pool.putconn(raw, close=True)
+                continue
+        if not getattr(raw, "_procure_ready", False):
+            try:
+                with _suppress_backup_sync():
+                    with raw.cursor() as cursor:
+                        if not _PG_SCHEMA_ENSURED:
+                            cursor.execute("CREATE SCHEMA IF NOT EXISTS procure")
+                            _PG_SCHEMA_ENSURED = True
+                        cursor.execute("SET search_path TO procure, public")
+                    raw.commit()
+                raw._procure_ready = True
+            except Exception:
+                pool.putconn(raw, close=True)
+                raise
+        return _PooledPostgresConnection(raw, pool)
+    raise RuntimeError("Could not obtain a healthy PostgreSQL connection from pool.")
+
+
 # ── Connection factory ─────────────────────────────────────────────────────────
 def get_connection():
     """
     Open a connection to the configured primary database.
 
-    Supabase mode uses TLS and the private ``procure`` schema. SQLite mode
-    enables named/indexed rows, foreign keys, WAL, and a 30-second lock wait.
+    Supabase mode uses a warm TLS connection pool and the private ``procure``
+    schema. SQLite mode enables named/indexed rows, foreign keys, WAL, and a
+    30-second lock wait.
 
     Callers are responsible for closing the connection (or using it as a context
-    manager).
+    manager); HTTP requests also close any unclosed connections automatically.
     """
     if settings.postgres_enabled:
         if psycopg2 is None:
             if settings.APP_ENV.lower() not in {"local", "dev", "development"}:
                 raise RuntimeError("PostgreSQL mode requires psycopg2-binary. Install requirements.txt.")
         else:
-            url = settings.SUPABASE_DB_URL
-            if url.startswith("postgres://"):
-                url = "postgresql://" + url[len("postgres://"):]
-            if urlsplit(url).port == 6543:
-                raise RuntimeError(
-                    "Use Supabase direct or session-pooler connection mode. "
-                    "Transaction pooling does not preserve this app's private-schema search path."
-                )
-            connect_options = {"connection_factory": PostgresConnection, "connect_timeout": 10}
-            if "sslmode=" not in url.lower():
-                connect_options["sslmode"] = "require"
-            conn = psycopg2.connect(url, **connect_options)
-            with _suppress_backup_sync():
-                with conn.cursor() as cursor:
-                    cursor.execute("CREATE SCHEMA IF NOT EXISTS procure")
-                    cursor.execute("SET search_path TO procure, public")
-                conn.commit()
+            conn = _borrow_pg_connection()
+            scope = _REQUEST_CONNECTIONS.get()
+            if scope is not None:
+                scope.append(conn)
             return conn
     conn = sqlite3.connect(str(DB_PATH), timeout=30.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
     conn.execute("PRAGMA journal_mode = WAL;")
+    scope = _REQUEST_CONNECTIONS.get()
+    if scope is not None:
+        scope.append(conn)
     return conn
 
 
@@ -210,7 +374,16 @@ def init_db(conn=None, *, seed: Optional[bool] = None):
     is_primary_connection = conn is None
     if conn is None:
         conn = get_connection()
-    is_postgres = isinstance(conn, PostgresConnection)
+    try:
+        is_postgres = isinstance(getattr(conn, "_conn", conn), PostgresConnection)
+        should_seed = seed if seed is not None else is_primary_connection
+        _apply_schema_and_seed(conn, is_postgres=is_postgres, should_seed=should_seed)
+    finally:
+        if is_primary_connection:
+            conn.close()
+
+
+def _apply_schema_and_seed(conn, *, is_postgres: bool, should_seed: bool):
     with conn:
         cursor = conn.cursor()
 
@@ -665,9 +838,31 @@ def init_db(conn=None, *, seed: Optional[bool] = None):
         END;
         """)
 
+        # Performance indexes (idempotent across both SQLite and PostgreSQL)
+        index_statements = (
+            "CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id)",
+            "CREATE INDEX IF NOT EXISTS idx_requisitions_status_created ON requisitions(status, created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_requisitions_requested_by ON requisitions(requested_by, created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_req_lines_req_id ON requisition_lines(requisition_id)",
+            "CREATE INDEX IF NOT EXISTS idx_enquiries_created_at ON enquiries(created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_enq_lines_enq_id ON enquiry_lines(enquiry_id)",
+            "CREATE INDEX IF NOT EXISTS idx_enq_vendors_enq_id ON enquiry_vendors(enquiry_id)",
+            "CREATE INDEX IF NOT EXISTS idx_quote_lines_ev_id ON quote_lines(enquiry_vendor_id)",
+            "CREATE INDEX IF NOT EXISTS idx_po_status_created ON purchase_orders(status, created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_po_vendor_id ON purchase_orders(vendor_id)",
+            "CREATE INDEX IF NOT EXISTS idx_po_lines_po_id ON po_lines(purchase_order_id)",
+            "CREATE INDEX IF NOT EXISTS idx_po_lines_item_id ON po_lines(item_id)",
+            "CREATE INDEX IF NOT EXISTS idx_grns_po_id_created ON grns(purchase_order_id, created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_grn_lines_grn_id ON grn_lines(grn_id)",
+            "CREATE INDEX IF NOT EXISTS idx_lrs_po_id_created ON lrs(purchase_order_id, created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_notifications_user_created ON notifications(user_id, created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_audit_log_occurred ON audit_log(occurred_at DESC)",
+        )
+        for idx_sql in index_statements:
+            cursor.execute(idx_sql)
+
         # Seed essential reference data (departments, settings, bootstrap manager).
         # Sample items and vendors are seeded only for local development (not is_postgres).
-        should_seed = seed if seed is not None else is_primary_connection
         if should_seed:
             seed_initial_data(cursor, is_postgres=is_postgres)
 

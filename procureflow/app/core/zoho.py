@@ -1,5 +1,8 @@
 """Zoho Inventory item synchronisation."""
 
+import logging
+import threading
+import time
 from datetime import datetime, timezone, timedelta
 from typing import Any
 
@@ -8,6 +11,11 @@ from fastapi import HTTPException
 
 from ..config import settings
 from .db import get_connection
+
+_ZOHO_SYNC_LOCK = threading.Lock()
+_ZOHO_SYNC_RUNNING = False
+_ZOHO_LAST_CHECK_AT = 0.0
+_logger = logging.getLogger(__name__)
 
 
 def _setting(conn, key: str) -> str:
@@ -65,7 +73,51 @@ def _zoho_item(item: dict[str, Any], now: str) -> tuple:
     )
 
 
+def _upsert_zoho_items_batch(conn, rows: list[tuple]) -> tuple[int, int]:
+    """Batch-upsert one page of Zoho items; return (created, updated)."""
+    if not rows:
+        return 0, 0
+    existing_zoho_ids = {
+        r[0] for r in conn.execute("SELECT zoho_item_id FROM items WHERE zoho_item_id IS NOT NULL").fetchall()
+    }
+    sku_owners = {
+        r[0]: r[1] for r in conn.execute("SELECT sku, zoho_item_id FROM items").fetchall()
+    }
+    prepared: list[tuple] = []
+    created = 0
+    updated = 0
+    for row in rows:
+        values = list(row)
+        zoho_id = values[1]
+        sku = values[2]
+        owner = sku_owners.get(sku)
+        if owner is not None and owner != zoho_id:
+            sku = f"zoho-{zoho_id}"
+            values[2] = sku
+        sku_owners[sku] = zoho_id
+        if zoho_id in existing_zoho_ids:
+            updated += 1
+        else:
+            created += 1
+            existing_zoho_ids.add(zoho_id)
+        prepared.append(tuple(values))
+
+    conn.executemany(
+        """INSERT INTO items (id, zoho_item_id, sku, name, description, part_number, hsn_code,
+           unit, default_rate, default_tax_percent, currency, active, source, custom_values,
+           created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(zoho_item_id) DO UPDATE SET sku=excluded.sku, name=excluded.name,
+           description=excluded.description, part_number=excluded.part_number,
+           hsn_code=excluded.hsn_code, unit=excluded.unit, default_rate=excluded.default_rate,
+           default_tax_percent=excluded.default_tax_percent, currency=excluded.currency,
+           active=excluded.active, source=excluded.source, updated_at=excluded.updated_at""",
+        prepared,
+    )
+    return created, updated
+
+
 def sync_zoho_items() -> dict[str, Any]:
+    global _ZOHO_LAST_CHECK_AT
     if not settings.zoho_enabled:
         raise HTTPException(status_code=503, detail="ZOHO_CLIENT_ID and ZOHO_CLIENT_SECRET are required.")
     if not settings.ZOHO_ORGANIZATION_ID:
@@ -91,48 +143,23 @@ def sync_zoho_items() -> dict[str, Any]:
             items = response.json().get("items", [])
             if not items:
                 break
+            page_rows: list[tuple] = []
             for item in items:
                 values = _zoho_item(item, now)
                 if values[11]:
                     active_count += 1
                 else:
                     inactive_count += 1
-                existing = conn.execute("SELECT id FROM items WHERE zoho_item_id = ?", (values[1],)).fetchone()
-                try:
-                    conn.execute(
-                        """INSERT INTO items (id, zoho_item_id, sku, name, description, part_number, hsn_code,
-                           unit, default_rate, default_tax_percent, currency, active, source, custom_values,
-                           created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                           ON CONFLICT(zoho_item_id) DO UPDATE SET sku=excluded.sku, name=excluded.name,
-                           description=excluded.description, part_number=excluded.part_number,
-                           hsn_code=excluded.hsn_code, unit=excluded.unit, default_rate=excluded.default_rate,
-                           default_tax_percent=excluded.default_tax_percent, currency=excluded.currency,
-                           active=excluded.active, source=excluded.source, updated_at=excluded.updated_at""",
-                        values,
-                    )
-                except Exception:
-                    fallback = list(values)
-                    fallback[2] = f"zoho-{values[1]}"
-                    conn.execute(
-                        """INSERT INTO items (id, zoho_item_id, sku, name, description, part_number, hsn_code,
-                           unit, default_rate, default_tax_percent, currency, active, source, custom_values,
-                           created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                           ON CONFLICT(zoho_item_id) DO UPDATE SET sku=excluded.sku, name=excluded.name,
-                           description=excluded.description, part_number=excluded.part_number,
-                           hsn_code=excluded.hsn_code, unit=excluded.unit, default_rate=excluded.default_rate,
-                           default_tax_percent=excluded.default_tax_percent, active=excluded.active,
-                           source=excluded.source, updated_at=excluded.updated_at""",
-                        tuple(fallback),
-                    )
-                if existing:
-                    updated += 1
-                else:
-                    created += 1
+                page_rows.append(values)
+            c_inc, u_inc = _upsert_zoho_items_batch(conn, page_rows)
+            created += c_inc
+            updated += u_inc
             if len(items) < 200:
                 break
             page += 1
         _save_setting(conn, "zoho_items_last_sync", now)
         conn.commit()
+        _ZOHO_LAST_CHECK_AT = time.monotonic()
         return {
             "status": "success", "created": created, "updated": updated, "pages": page,
             "active": active_count, "inactive": inactive_count,
@@ -141,19 +168,47 @@ def sync_zoho_items() -> dict[str, Any]:
         conn.close()
 
 
+def _background_zoho_sync() -> None:
+    global _ZOHO_SYNC_RUNNING
+    try:
+        sync_zoho_items()
+    except Exception:
+        _logger.debug("Background Zoho item sync skipped or failed", exc_info=True)
+    finally:
+        with _ZOHO_SYNC_LOCK:
+            _ZOHO_SYNC_RUNNING = False
+
+
 def maybe_sync_zoho_items() -> None:
-    """Refresh the local catalogue at most once every five minutes."""
+    """Trigger a non-blocking background Zoho catalogue refresh at most once every 5 minutes."""
+    global _ZOHO_LAST_CHECK_AT, _ZOHO_SYNC_RUNNING
     if not settings.zoho_enabled or not settings.ZOHO_ORGANIZATION_ID:
         return
+    now_mono = time.monotonic()
+    if _ZOHO_LAST_CHECK_AT and (now_mono - _ZOHO_LAST_CHECK_AT) < 300:
+        return
+    with _ZOHO_SYNC_LOCK:
+        if _ZOHO_SYNC_RUNNING:
+            return
+        if _ZOHO_LAST_CHECK_AT and (now_mono - _ZOHO_LAST_CHECK_AT) < 300:
+            return
+        _ZOHO_LAST_CHECK_AT = now_mono
     conn = get_connection()
     try:
         last_sync = _setting(conn, "zoho_items_last_sync")
+        has_token = bool(_setting(conn, "zoho_access_token") or _setting(conn, "zoho_refresh_token"))
     finally:
         conn.close()
+    if not has_token:
+        return
     if last_sync:
         try:
             if datetime.now(timezone.utc) - datetime.fromisoformat(last_sync) < timedelta(minutes=5):
                 return
         except ValueError:
             pass
-    sync_zoho_items()
+    with _ZOHO_SYNC_LOCK:
+        if _ZOHO_SYNC_RUNNING:
+            return
+        _ZOHO_SYNC_RUNNING = True
+    threading.Thread(target=_background_zoho_sync, daemon=True).start()

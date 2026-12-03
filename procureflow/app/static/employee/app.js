@@ -2,7 +2,7 @@ import { apiRequest, fetchCurrentUser, showToast } from "/static/shared/js/api.j
 import { formatDate, formatDateTime, formatCurrency, renderStatusBadge } from "/static/shared/js/format.js";
 
 function exportButtons(entity) {
-  return `<span style="display:inline-flex;gap:6px;margin-right:8px;"><a class="btn btn-secondary btn-sm" href="/api/v1/exports/${entity}?format=xlsx" download>Excel</a><a class="btn btn-secondary btn-sm" href="/api/v1/exports/${entity}?format=pdf" download>PDF</a></span>`;
+  return `<span style="display:inline-flex;gap:6px;margin-right:8px;"><a class="btn btn-secondary btn-sm" href="/api/v1/exports/${entity}?format=xlsx" download="${entity}.xlsx">Excel</a><a class="btn btn-secondary btn-sm" href="/api/v1/exports/${entity}?format=pdf" download="${entity}.pdf">PDF</a></span>`;
 }
 
 let currentUser = null;
@@ -502,6 +502,10 @@ async function renderMyRequisitions(container) {
   const prs = await apiRequest("/api/v1/requisitions");
 
   container.innerHTML = `
+    <div class="page-header">
+      <div></div>
+      <button class="btn btn-primary" onclick="navigateTo('new-requisition')">+ New Requisition</button>
+    </div>
     <div class="card">
       <div class="table-responsive">
         <table class="table">

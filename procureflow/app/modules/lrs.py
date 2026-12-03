@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 
 from ..core.audit import log_audit
 from ..core.db import get_connection
-from ..core.permissions import require_receive_access, require_employee_receive_access
+from ..core.permissions import require_receive_access
 from ..core.security import get_current_user
 
 router = APIRouter(prefix="/api/v1/lrs", tags=["lrs"])
@@ -55,7 +55,7 @@ def list_lrs(user: dict = Depends(get_current_user)):
 
 @router.post("")
 def create_lr(payload: LRCreate, request: Request, user: dict = Depends(get_current_user)):
-    require_employee_receive_access(user)
+    require_receive_access(user)
     number = payload.number.strip()
     if not number:
         raise HTTPException(status_code=422, detail="LR number is required.")
@@ -89,7 +89,7 @@ def create_lr(payload: LRCreate, request: Request, user: dict = Depends(get_curr
 
 @router.patch("/{lr_id}")
 def update_lr(lr_id: str, payload: LRUpdate, request: Request, user: dict = Depends(get_current_user)):
-    require_employee_receive_access(user)
+    require_receive_access(user)
     conn = get_connection()
     existing = conn.execute("SELECT * FROM lrs WHERE id = ?", (lr_id,)).fetchone()
     if not existing:
@@ -113,7 +113,7 @@ def update_lr(lr_id: str, payload: LRUpdate, request: Request, user: dict = Depe
 @router.post("/{lr_id}/document")
 async def upload_lr_document(lr_id: str, file: UploadFile = File(...),
                              user: dict = Depends(get_current_user)):
-    require_employee_receive_access(user)
+    require_receive_access(user)
     allowed = {"application/pdf", "image/jpeg", "image/png"}
     if file.content_type not in allowed:
         raise HTTPException(status_code=415, detail="Upload a PDF, JPEG, or PNG transport document.")
@@ -147,7 +147,7 @@ def download_lr_document(lr_id: str, user: dict = Depends(get_current_user)):
     if not row["document_data"]:
         raise HTTPException(status_code=404, detail="No document is attached to this LR")
     filename = re.sub(r"[^A-Za-z0-9._ -]", "_", (row["document_filename"] or "transport-document"))[:180]
-    blob = row["document_data"]
+    blob = bytes(row["document_data"])
     media_type = "application/pdf" if blob.startswith(b"%PDF-") else "image/jpeg" if blob.startswith(b"\xff\xd8\xff") else "image/png"
     return Response(content=blob, media_type=media_type,
                     headers={"Content-Disposition": f'attachment; filename="{filename}"', "X-Content-Type-Options": "nosniff"})

@@ -25,6 +25,8 @@ absolute maximum age of 12 hours.
 import hashlib
 import hmac
 import secrets
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -36,6 +38,20 @@ from .db import get_connection
 # ── Constants ──────────────────────────────────────────────────────────────────
 PASSWORD_ITERATIONS = 600_000
 MAX_SESSION_AGE     = timedelta(hours=12)
+_SESSION_CACHE_TTL_SECONDS = 10.0
+_SESSION_CACHE: dict[str, tuple[float, dict]] = {}
+_SESSION_CACHE_LOCK = threading.Lock()
+
+
+def invalidate_session_cache(*, token_hash: Optional[str] = None, user_id: Optional[str] = None) -> None:
+    """Evict cached session entries by token hash or user ID."""
+    with _SESSION_CACHE_LOCK:
+        if token_hash:
+            _SESSION_CACHE.pop(token_hash, None)
+        if user_id:
+            stale = [k for k, (_, u) in _SESSION_CACHE.items() if u.get("id") == user_id]
+            for k in stale:
+                _SESSION_CACHE.pop(k, None)
 
 
 # ── Password utilities ─────────────────────────────────────────────────────────
@@ -135,6 +151,30 @@ def get_current_user_from_token(token: Optional[str]) -> Optional[dict]:
     if not token:
         return None
 
+    token_hash = hash_session_token(token)
+    now = datetime.now(timezone.utc)
+    now_mono = time.monotonic()
+
+    with _SESSION_CACHE_LOCK:
+        cached = _SESSION_CACHE.get(token_hash)
+        if cached and (now_mono - cached[0]) < _SESSION_CACHE_TTL_SECONDS:
+            cached_user = cached[1]
+            idle_minutes = (
+                settings.SESSION_IDLE_MINUTES_MANAGER
+                if cached_user["role"] == "manager"
+                else settings.SESSION_IDLE_MINUTES_EMPLOYEE
+            )
+            expires_at = datetime.fromisoformat(cached_user["expires_at"])
+            last_activity = datetime.fromisoformat(cached_user["last_activity"])
+            created_at = datetime.fromisoformat(cached_user["created_at"])
+            is_expired = (
+                now > expires_at
+                or now - last_activity > timedelta(minutes=idle_minutes)
+                or now - created_at > MAX_SESSION_AGE
+            )
+            if not is_expired and cached_user["status"] == "active" and (now - last_activity) < timedelta(minutes=1):
+                return dict(cached_user)
+
     conn = get_connection()
     try:
         cursor = conn.cursor()
@@ -150,14 +190,14 @@ def get_current_user_from_token(token: Optional[str]) -> Optional[dict]:
             LEFT JOIN departments d ON p.department_id = d.id
             WHERE  s.token = ?
             """,
-            (hash_session_token(token),),
+            (token_hash,),
         )
         row = cursor.fetchone()
         if not row:
+            invalidate_session_cache(token_hash=token_hash)
             return None
 
         user_dict = dict(row)
-        now       = datetime.now(timezone.utc)
 
         idle_minutes = (
             settings.SESSION_IDLE_MINUTES_MANAGER
@@ -176,10 +216,12 @@ def get_current_user_from_token(token: Optional[str]) -> Optional[dict]:
         )
         if is_expired:
             with conn:
-                conn.execute("DELETE FROM sessions WHERE token = ?", (hash_session_token(token),))
+                conn.execute("DELETE FROM sessions WHERE token = ?", (token_hash,))
+            invalidate_session_cache(token_hash=token_hash)
             return None
 
         if user_dict["status"] != "active":
+            invalidate_session_cache(token_hash=token_hash)
             return None
 
         # Refresh at most once per minute. Updating this row on every API call
@@ -187,11 +229,20 @@ def get_current_user_from_token(token: Optional[str]) -> Optional[dict]:
         # just refreshed moments ago.
         if now - last_activity >= timedelta(minutes=1):
             new_expires = (now + timedelta(minutes=idle_minutes)).isoformat()
+            now_iso = now.isoformat()
             with conn:
                 conn.execute(
                     "UPDATE sessions SET expires_at = ?, last_activity = ? WHERE token = ?",
-                    (new_expires, now.isoformat(), hash_session_token(token)),
+                    (new_expires, now_iso, token_hash),
                 )
+            user_dict["expires_at"] = new_expires
+            user_dict["last_activity"] = now_iso
+
+        with _SESSION_CACHE_LOCK:
+            if len(_SESSION_CACHE) > 5_000:
+                for old_key in list(_SESSION_CACHE)[:1_000]:
+                    _SESSION_CACHE.pop(old_key, None)
+            _SESSION_CACHE[token_hash] = (time.monotonic(), dict(user_dict))
 
         return user_dict
 
@@ -206,6 +257,9 @@ def get_current_user(request: Request) -> dict:
     Raises ``HTTP 401`` when the session is absent, expired, or invalid.
     Use as ``user: dict = Depends(get_current_user)`` on any protected endpoint.
     """
+    cached = getattr(request.state, "current_user", None)
+    if cached:
+        return cached
     token = request.cookies.get(settings.SESSION_COOKIE_NAME)
     user  = get_current_user_from_token(token)
     if not user:
@@ -213,6 +267,7 @@ def get_current_user(request: Request) -> dict:
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Session expired or not authenticated. Please log in.",
         )
+    request.state.current_user = user
     return user
 
 

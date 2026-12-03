@@ -2,7 +2,7 @@ import { apiRequest, fetchCurrentUser, showToast } from "/static/shared/js/api.j
 import { formatCurrency, formatDate, formatDateTime, renderStatusBadge } from "/static/shared/js/format.js";
 
 function exportButtons(entity) {
-  return `<span style="display:inline-flex;gap:6px;margin-right:8px;"><a class="btn btn-secondary btn-sm" href="/api/v1/exports/${entity}?format=xlsx" download>Excel</a><a class="btn btn-secondary btn-sm" href="/api/v1/exports/${entity}?format=pdf" download>PDF</a></span>`;
+  return `<span style="display:inline-flex;gap:6px;margin-right:8px;"><a class="btn btn-secondary btn-sm" href="/api/v1/exports/${entity}?format=xlsx" download="${entity}.xlsx">Excel</a><a class="btn btn-secondary btn-sm" href="/api/v1/exports/${entity}?format=pdf" download="${entity}.pdf">PDF</a></span>`;
 }
 
 let currentUser = null;
@@ -226,7 +226,9 @@ async function renderDashboard(container) {
                     <td><strong>${escapeHtml(pr.number)}</strong></td>
                     <td>${escapeHtml(pr.purpose)} (${escapeHtml(pr.requester_name)})</td>
                     <td>
-                      <button class="btn btn-primary btn-sm" onclick="approvePRModal(${jsArg(pr.id)}, ${jsArg(pr.number)})">Approve</button>
+                      ${pr.requested_by !== currentUser.id
+                        ? `<button class="btn btn-primary btn-sm" onclick="approvePRModal(${jsArg(pr.id)}, ${jsArg(pr.number)})">Approve</button>`
+                        : `<span style="font-size:11px;color:#64748b;margin-right:6px;">Own PR</span>`}
                       <button class="btn btn-danger btn-sm" onclick="rejectPRModal(${jsArg(pr.id)}, ${jsArg(pr.number)})">Reject</button>
                     </td>
                   </tr>
@@ -237,7 +239,9 @@ async function renderDashboard(container) {
                     <td><strong>${escapeHtml(po.number)}</strong></td>
                     <td>${escapeHtml(po.vendor_name)} — ${formatCurrency(po.grand_total)}</td>
                     <td>
-                      <button class="btn btn-primary btn-sm" onclick="approvePOModal(${jsArg(po.id)}, ${jsArg(po.number)})">Approve</button>
+                      ${po.created_by !== currentUser.id
+                        ? `<button class="btn btn-primary btn-sm" onclick="approvePOModal(${jsArg(po.id)}, ${jsArg(po.number)})">Approve</button>`
+                        : `<span style="font-size:11px;color:#64748b;">Own PO</span>`}
                     </td>
                   </tr>
                 `).join("")}
@@ -297,7 +301,9 @@ async function renderApprovals(container) {
                   <td>${r.line_count} item(s)</td>
                   <td>
                     <button class="btn btn-secondary btn-sm" onclick="viewPRDetail('${r.id}')">View</button>
-                    <button class="btn btn-primary btn-sm" onclick="approvePRModal(${jsArg(r.id)}, ${jsArg(r.number)})">Approve</button>
+                    ${r.requested_by !== currentUser.id
+                      ? `<button class="btn btn-primary btn-sm" onclick="approvePRModal(${jsArg(r.id)}, ${jsArg(r.number)})">Approve</button>`
+                      : `<span style="font-size:11px;color:#64748b;margin:0 4px;">Awaiting another manager</span>`}
                     <button class="btn btn-danger btn-sm" onclick="rejectPRModal(${jsArg(r.id)}, ${jsArg(r.number)})">Reject</button>
                   </td>
                 </tr>
@@ -333,7 +339,9 @@ async function renderApprovals(container) {
                   <td><strong>${formatCurrency(p.grand_total)}</strong></td>
                   <td>
                     <button class="btn btn-secondary btn-sm" onclick="viewPODetail('${p.id}')">View</button>
-                    <button class="btn btn-primary btn-sm" onclick="approvePOModal(${jsArg(p.id)}, ${jsArg(p.number)})">Approve</button>
+                    ${p.created_by !== currentUser.id
+                      ? `<button class="btn btn-primary btn-sm" onclick="approvePOModal(${jsArg(p.id)}, ${jsArg(p.number)})">Approve</button>`
+                      : `<span style="font-size:11px;color:#64748b;margin:0 4px;">Awaiting another manager</span>`}
                     <button class="btn btn-danger btn-sm" onclick="cancelPOModal(${jsArg(p.id)}, ${jsArg(p.number)})">Reject</button>
                   </td>
                 </tr>
@@ -354,7 +362,7 @@ async function renderRequisitions(container) {
     <div class="page-header">
       <div>${exportButtons('requisitions')}</div>
       <div style="display:flex; gap:10px;">
-        <!-- PRs are created by Employees, but managers can review all -->
+        <button class="btn btn-primary" onclick="openCreatePRModal()">+ New Requisition</button>
       </div>
     </div>
 
@@ -374,7 +382,7 @@ async function renderRequisitions(container) {
             </tr>
           </thead>
           <tbody>
-            ${prs.map(r => `
+            ${prs.length === 0 ? '<tr><td colspan="8" style="text-align:center; color:#64748b;">No purchase requisitions yet.</td></tr>' : prs.map(r => `
               <tr>
                 <td><strong>${escapeHtml(r.number)}</strong></td>
                 <td>${escapeHtml(r.department_name)}</td>
@@ -383,8 +391,11 @@ async function renderRequisitions(container) {
                 <td><span style="text-transform:capitalize; font-weight:600;">${escapeHtml(r.priority)}</span></td>
                 <td>${renderStatusBadge(r.status)}</td>
                 <td>${r.line_count} items</td>
-                <td>
+                <td style="display:flex;gap:6px;flex-wrap:wrap;">
                   <button class="btn btn-secondary btn-sm" onclick="viewPRDetail('${r.id}')">View</button>
+                  ${r.status === 'draft' ? `<button class="btn btn-primary btn-sm" onclick="submitPRAction('${r.id}')">Submit</button>` : ''}
+                  ${r.status === 'submitted' && r.requested_by !== currentUser.id ? `<button class="btn btn-primary btn-sm" onclick="approvePRModal(${jsArg(r.id)}, ${jsArg(r.number)})">Approve</button><button class="btn btn-danger btn-sm" onclick="rejectPRModal(${jsArg(r.id)}, ${jsArg(r.number)})">Reject</button>` : ''}
+                  ${['approved', 'in_progress'].includes(r.status) ? `<button class="btn btn-primary btn-sm" onclick="createEnquiryFromPRModal('${r.id}')">→ Create Enquiry</button>` : ''}
                 </td>
               </tr>
             `).join("")}
@@ -402,7 +413,7 @@ async function renderEnquiries(container) {
   container.innerHTML = `
     <div class="page-header">
       <div>${exportButtons('enquiries')}</div>
-      <span style="color:#64748b;">Employees create enquiries · Managers review and award</span>
+      <button class="btn btn-primary" onclick="openCreateEnquiryModal()">+ Create Enquiry</button>
     </div>
 
     <div class="card">
@@ -428,8 +439,9 @@ async function renderEnquiries(container) {
                 <td>${e.awarded_vendor_name ? `<strong>${escapeHtml(e.awarded_vendor_name)}</strong>` : '—'}</td>
                 <td>${renderStatusBadge(e.status)}</td>
                 <td>${escapeHtml(e.creator_name)}</td>
-                <td>
+                <td style="display:flex;gap:6px;flex-wrap:wrap;">
                   <button class="btn btn-secondary btn-sm" onclick="viewEnquiryDetail('${e.id}')">View Quotes & Matrix</button>
+                  ${e.status === 'awarded' ? `<button class="btn btn-primary btn-sm" onclick="convertEnquiryToPO('${e.id}', ${jsArg(e.number)})">Convert to PO</button>` : ''}
                 </td>
               </tr>
             `).join("")}
@@ -439,6 +451,40 @@ async function renderEnquiries(container) {
     </div>
   `;
 }
+
+window.openCreateEnquiryModal = async function() {
+  const [prs, vendors] = await Promise.all([apiRequest("/api/v1/requisitions"), apiRequest("/api/v1/vendors")]);
+  if (!vendors.length) { showToast("Add a vendor before creating an enquiry.", "error"); return; }
+  const openPRs = prs.filter(p => ["approved", "in_progress"].includes(p.status));
+  openModal("Create Enquiry", `<form id="mgr-enq-form">
+    <div class="form-group"><label class="form-label">Approved Requisition (optional)</label><select id="mgr-enq-pr" class="form-select"><option value="">Create a manual enquiry</option>${openPRs.map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.number)} — ${escapeHtml(p.purpose)}</option>`).join("")}</select></div>
+    <div class="form-group"><label class="form-label">Subject *</label><input id="mgr-enq-subject" class="form-input" required placeholder="Request for quotation"></div>
+    <div class="form-grid-3"><div class="form-group"><label class="form-label">Manual item name</label><input id="mgr-enq-item" class="form-input" placeholder="Required only without a PR"></div><div class="form-group"><label class="form-label">Quantity</label><input id="mgr-enq-qty" type="number" min="0.01" step="0.01" class="form-input" value="1"></div><div class="form-group"><label class="form-label">Unit</label><input id="mgr-enq-unit" class="form-input" value="Nos"></div></div>
+    <div class="form-group"><label class="form-label">Invite Vendors *</label><div style="max-height:180px;overflow:auto">${vendors.map(v => `<label style="display:block;margin:6px 0"><input type="checkbox" name="mgr-enq-vendor" value="${escapeHtml(v.id)}"> ${escapeHtml(v.name)}</label>`).join("")}</div></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px"><button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button><button class="btn btn-primary">Create Enquiry</button></div></form>`);
+  document.getElementById("mgr-enq-form").addEventListener("submit", async e => {
+    e.preventDefault();
+    const vendor_ids = [...document.querySelectorAll('input[name="mgr-enq-vendor"]:checked')].map(x => x.value);
+    if (!vendor_ids.length) return showToast("Select at least one vendor.", "error");
+    const requisition_id = document.getElementById("mgr-enq-pr").value;
+    const item_name = document.getElementById("mgr-enq-item").value.trim();
+    if (!requisition_id && !item_name) return showToast("Enter a manual item or select an approved requisition.", "error");
+    try {
+      const result = await apiRequest("/api/v1/enquiries", {
+        method: "POST",
+        body: JSON.stringify({
+          requisition_id: requisition_id || null,
+          subject: document.getElementById("mgr-enq-subject").value,
+          vendor_ids,
+          lines: requisition_id ? [] : [{ item_name, quantity: Number(document.getElementById("mgr-enq-qty").value), unit: document.getElementById("mgr-enq-unit").value }]
+        })
+      });
+      showToast(`Enquiry ${result.number} created.`, "success");
+      closeModal();
+      renderCurrentPage();
+    } catch (_) {}
+  });
+};
 
 window.createEnquiryFromPRModal = async function(prId) {
   const [pr, vendors] = await Promise.all([apiRequest(`/api/v1/requisitions/${prId}`), apiRequest('/api/v1/vendors')]);
@@ -480,7 +526,7 @@ async function renderPOs(container) {
   container.innerHTML = `
     <div class="page-header">
       <div>${exportButtons('purchase-orders')}</div>
-      <span style="color:#64748b;">Employees create and submit POs · Managers approve and monitor</span>
+      <button class="btn btn-primary" onclick="openCreatePOModal()">+ Create Purchase Order</button>
     </div>
 
     <div class="card">
@@ -510,9 +556,12 @@ async function renderPOs(container) {
                 <td><strong>${formatCurrency(p.grand_total)}</strong></td>
                 <td>${lrs.filter(lr=>lr.purchase_order_id===p.id).map(lr=>`<div>${escapeHtml(lr.number)} · ${escapeHtml(lr.payment_status)}${lr.document_filename?` · <a href="/api/v1/lrs/${lr.id}/document">LR document</a>`:''}</div>`).join('')||'—'}</td>
                 <td>${renderStatusBadge(p.status)}</td>
-                <td>
+                <td style="display:flex;gap:6px;flex-wrap:wrap;">
                   <button class="btn btn-secondary btn-sm" onclick="viewPODetail('${p.id}')">View</button>
                   <a href="/api/v1/purchase-orders/${p.id}/print" target="_blank" class="btn btn-secondary btn-sm">🖨️ Letterhead</a>
+                  ${p.status === 'draft' ? `<button class="btn btn-primary btn-sm" onclick="submitPOAction('${p.id}')">Submit</button>` : ''}
+                  ${p.status === 'pending_approval' && p.created_by !== currentUser.id ? `<button class="btn btn-primary btn-sm" onclick="approvePOModal(${jsArg(p.id)}, ${jsArg(p.number)})">Approve</button>` : ''}
+                  ${p.status === 'approved' ? `<button class="btn btn-primary btn-sm" onclick="markSentPOAction('${p.id}')">Mark Sent</button>` : ''}
                 </td>
               </tr>
             `).join("")}
@@ -529,8 +578,8 @@ async function renderGRNs(container) {
 
   container.innerHTML = `
     <div class="page-header">
-      <div style="display:flex;gap:8px;"><button class="btn btn-secondary" onclick="document.querySelector('.nav-item[data-page=\'lrs\']').click()">Manage LRs</button></div>
-      <span style="color:#64748b;">Employees post GRNs · Managers monitor receipts and attached LRs</span>
+      <div style="display:flex;gap:8px;align-items:center;">${exportButtons('grns')}<button class="btn btn-secondary btn-sm" onclick="navigateTo('lrs')">Manage LRs</button></div>
+      <button class="btn btn-primary" onclick="openCreateGRNModal()">+ Post GRN</button>
     </div>
 
     <div class="card">
@@ -721,7 +770,10 @@ async function renderLRs(container) {
   ]);
   const eligible = pos.filter(po => ['approved','sent','part_received','received','closed'].includes(po.status));
   container.innerHTML = `
-    <div class="page-header"><p style="color:#64748b;">Employees attach and update LRs · Managers monitor PO/vendor links, contacts, documents and payments.</p></div>
+    <div class="page-header">
+      <div>${exportButtons('lrs')}</div>
+      <button class="btn btn-primary" onclick="openNewLRModal()">+ Attach LR to PO</button>
+    </div>
     <div class="card"><div class="table-responsive"><table class="table"><thead><tr>
       <th>LR Number / Date</th><th>Purchase Order</th><th>Vendor</th><th>Transporter / Contact</th><th>Payment</th><th>Actions</th>
     </tr></thead><tbody>
@@ -1093,7 +1145,215 @@ window.confirmRejectPR = async function(prId) {
   }
 };
 
+// CREATE PR MODAL (Manager Portal)
+let mgrPRRowCounter = 0;
+
+window.openCreatePRModal = async function() {
+  const [depts, items] = await Promise.all([
+    apiRequest("/api/v1/departments"),
+    apiRequest("/api/v1/items")
+  ]);
+  window.mgrPRItemsMaster = items;
+
+  const nextWeek = new Date();
+  nextWeek.setDate(nextWeek.getDate() + 7);
+  const defaultDate = nextWeek.toISOString().split("T")[0];
+
+  openModal("Raise Purchase Requisition", `
+    <form id="mgr-create-pr-form">
+      <div class="form-grid-3">
+        <div class="form-group">
+          <label class="form-label">Department *</label>
+          <select id="mgr-pr-dept" class="form-select" required>
+            ${depts.map(d => `<option value="${escapeHtml(d.id)}" ${d.id === currentUser.department_id ? 'selected' : ''}>${escapeHtml(d.name)}</option>`).join("")}
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Required By Date *</label>
+          <input type="date" id="mgr-pr-required-by" class="form-input" value="${defaultDate}" required>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Priority</label>
+          <select id="mgr-pr-priority" class="form-select">
+            <option value="normal">Normal</option>
+            <option value="high">High</option>
+            <option value="urgent">Urgent</option>
+            <option value="low">Low</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">Approval</label>
+        <label style="margin-right:16px"><input type="radio" name="mgr-pr-approval" value="true" checked> Manager approval required</label>
+        <label><input type="radio" name="mgr-pr-approval" value="false"> Auto-approve (no manager approval required)</label>
+      </div>
+
+      <div class="form-group">
+        <label class="form-label">Business Purpose / Reason *</label>
+        <input type="text" id="mgr-pr-purpose" class="form-input" placeholder="e.g. Monthly fastener replenishment / Machine maintenance" required>
+      </div>
+
+      <div style="display:flex; justify-content:space-between; align-items:center; margin: 14px 0 8px;">
+        <h4 style="margin:0;">Requested Items</h4>
+        <div style="display:flex; gap:8px;">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="addMgrPRLineRow()">+ Catalogue Item</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="addCustomMgrPRLineRow()">+ Custom Item</button>
+        </div>
+      </div>
+
+      <div id="mgr-pr-lines-container"></div>
+
+      <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:16px; border-top:1px solid #e2e8f0; padding-top:14px;">
+        <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+        <button type="button" class="btn btn-secondary" onclick="saveMgrPR(false)">Save Draft</button>
+        <button type="button" class="btn btn-primary" onclick="saveMgrPR(true)">Submit Requisition</button>
+      </div>
+    </form>
+  `);
+  addMgrPRLineRow();
+};
+
+window.addMgrPRLineRow = function() {
+  const container = document.getElementById("mgr-pr-lines-container");
+  const rowId = "mgr-pr-row-" + (++mgrPRRowCounter);
+  const div = document.createElement("div");
+  div.className = "mgr-pr-line-row";
+  div.id = rowId;
+  div.style.cssText = "display:grid; grid-template-columns: 2.5fr 1fr 1fr 1.5fr auto; gap:8px; align-items:end; margin-bottom:8px; padding:8px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px;";
+  div.innerHTML = `
+    <div>
+      <label class="form-label" style="font-size:10px;">Catalogue Item</label>
+      <select class="form-select mgr-pr-item" onchange="onMgrPRItemSelect(this, '${rowId}')">
+        <option value="">-- Choose Item from Catalogue --</option>
+        ${(window.mgrPRItemsMaster || []).map(i => `<option value="${escapeHtml(i.id)}" data-name="${escapeHtml(i.name)}" data-part="${escapeHtml(i.part_number||'')}" data-unit="${escapeHtml(i.unit)}">${escapeHtml(i.name)} (${escapeHtml(i.sku)})</option>`).join("")}
+      </select>
+      <input type="text" class="form-input mgr-pr-name" style="margin-top:4px;" placeholder="Item name" required>
+      <input type="hidden" class="mgr-pr-part" value="">
+    </div>
+    <div>
+      <label class="form-label" style="font-size:10px;">Quantity *</label>
+      <input type="number" class="form-input mgr-pr-qty" value="10" min="0.01" step="0.01" required>
+    </div>
+    <div>
+      <label class="form-label" style="font-size:10px;">Unit *</label>
+      <input type="text" class="form-input mgr-pr-unit" value="Nos" required>
+    </div>
+    <div>
+      <label class="form-label" style="font-size:10px;">Notes / Specs</label>
+      <input type="text" class="form-input mgr-pr-notes" placeholder="Optional specs">
+    </div>
+    <div>
+      <button type="button" class="btn btn-danger btn-sm" onclick="document.getElementById('${rowId}').remove()">×</button>
+    </div>
+  `;
+  container.appendChild(div);
+};
+
+window.addCustomMgrPRLineRow = function() {
+  const container = document.getElementById("mgr-pr-lines-container");
+  const rowId = "mgr-pr-row-" + (++mgrPRRowCounter);
+  const div = document.createElement("div");
+  div.className = "mgr-pr-line-row";
+  div.id = rowId;
+  div.style.cssText = "display:grid; grid-template-columns: 2.5fr 1fr 1fr 1.5fr auto; gap:8px; align-items:end; margin-bottom:8px; padding:8px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px;";
+  div.innerHTML = `
+    <div>
+      <label class="form-label" style="font-size:10px; color:var(--color-primary);">Custom Non-Catalogue Item *</label>
+      <input type="text" class="form-input mgr-pr-name" placeholder="Describe item needed" required>
+      <input type="hidden" class="mgr-pr-item" value="">
+      <input type="hidden" class="mgr-pr-part" value="">
+    </div>
+    <div>
+      <label class="form-label" style="font-size:10px;">Quantity *</label>
+      <input type="number" class="form-input mgr-pr-qty" value="10" min="0.01" step="0.01" required>
+    </div>
+    <div>
+      <label class="form-label" style="font-size:10px;">Unit *</label>
+      <input type="text" class="form-input mgr-pr-unit" value="Nos" required>
+    </div>
+    <div>
+      <label class="form-label" style="font-size:10px;">Specifications</label>
+      <input type="text" class="form-input mgr-pr-notes" placeholder="Brand, dimensions, grade">
+    </div>
+    <div>
+      <button type="button" class="btn btn-danger btn-sm" onclick="document.getElementById('${rowId}').remove()">×</button>
+    </div>
+  `;
+  container.appendChild(div);
+};
+
+window.onMgrPRItemSelect = function(selectEl, rowId) {
+  const row = document.getElementById(rowId);
+  const selected = selectEl.options[selectEl.selectedIndex];
+  if (selected.value) {
+    row.querySelector(".mgr-pr-name").value = selected.dataset.name;
+    row.querySelector(".mgr-pr-part").value = selected.dataset.part;
+    row.querySelector(".mgr-pr-unit").value = selected.dataset.unit;
+  }
+};
+
+window.saveMgrPR = async function(submitImmediately) {
+  const department_id = document.getElementById("mgr-pr-dept").value;
+  const required_by = document.getElementById("mgr-pr-required-by").value;
+  const priority = document.getElementById("mgr-pr-priority").value;
+  const purpose = document.getElementById("mgr-pr-purpose").value.trim();
+  const approval_required = document.querySelector('input[name="mgr-pr-approval"]:checked').value === "true";
+
+  if (!purpose) {
+    showToast("Please enter a purpose for this requisition", "error");
+    return;
+  }
+  if (!required_by) {
+    showToast("Please select a required by date", "error");
+    return;
+  }
+
+  const lines = [];
+  document.querySelectorAll(".mgr-pr-line-row").forEach(r => {
+    const item_id = r.querySelector(".mgr-pr-item").value || null;
+    const item_name = r.querySelector(".mgr-pr-name").value.trim();
+    const part_number = r.querySelector(".mgr-pr-part").value || null;
+    const quantity = parseFloat(r.querySelector(".mgr-pr-qty").value) || 0;
+    const unit = r.querySelector(".mgr-pr-unit").value.trim() || "Nos";
+    const notes = r.querySelector(".mgr-pr-notes").value.trim() || null;
+    if (item_name && quantity > 0) {
+      lines.push({ item_id, item_name, part_number, quantity, unit, notes });
+    }
+  });
+
+  if (!lines.length) {
+    showToast("Please add at least one valid line item", "error");
+    return;
+  }
+
+  try {
+    const res = await apiRequest("/api/v1/requisitions", {
+      method: "POST",
+      body: JSON.stringify({ department_id, required_by, priority, purpose, approval_required, lines })
+    });
+    if (submitImmediately) {
+      await apiRequest(`/api/v1/requisitions/${res.id}/submit`, { method: "POST" });
+      showToast(approval_required ? `PR ${res.number} submitted for approval.` : `PR ${res.number} submitted and approved.`, "success");
+    } else {
+      showToast(`PR ${res.number} saved as draft.`, "success");
+    }
+    closeModal();
+    renderCurrentPage();
+  } catch (_) {}
+};
+
+window.submitPRAction = async function(prId) {
+  try {
+    const res = await apiRequest(`/api/v1/requisitions/${prId}/submit`, { method: "POST" });
+    showToast(res.message || "Requisition submitted.", "success");
+    renderCurrentPage();
+  } catch (_) {}
+};
+
 // CREATE PO MODAL
+let poLineRowCounter = 0;
+
 window.openCreatePOModal = async function() {
   const [vendors, items] = await Promise.all([
     apiRequest("/api/v1/vendors"),
@@ -1127,6 +1387,12 @@ window.openCreatePOModal = async function() {
         </div>
       </div>
 
+      <div class="form-group">
+        <label class="form-label">Approval</label>
+        <label style="margin-right:16px"><input type="radio" name="mgr-po-approval" value="true" checked> Manager approval required</label>
+        <label><input type="radio" name="mgr-po-approval" value="false"> Auto-approve (no manager approval required)</label>
+      </div>
+
       <h4 style="margin: 16px 0 8px;">Order Line Items</h4>
       <div id="po-lines-container"></div>
       <button type="button" class="btn btn-secondary btn-sm" onclick="addPOLineRow()" style="margin-bottom:16px;">+ Add Line</button>
@@ -1140,7 +1406,8 @@ window.openCreatePOModal = async function() {
 
       <div style="display:flex; justify-content:flex-end; gap:8px;">
         <button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button>
-        <button type="submit" class="btn btn-primary">Save Draft PO</button>
+        <button type="submit" data-submit-po="false" class="btn btn-secondary">Save Draft PO</button>
+        <button type="submit" data-submit-po="true" class="btn btn-primary">Create & Submit PO</button>
       </div>
     </form>
   `);
@@ -1150,21 +1417,24 @@ window.openCreatePOModal = async function() {
 
   document.getElementById("create-po-form").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const submitImmediately = e.submitter?.dataset?.submitPo === "true";
     const vendor_id = document.getElementById("po-vendor").value;
-    const delivery_date = document.getElementById("po-delivery-date").value;
+    const delivery_date = document.getElementById("po-delivery-date").value || null;
     const payment_terms = document.getElementById("po-payment-terms").value;
     const delivery_terms = document.getElementById("po-delivery-terms").value;
+    const approval_required = document.querySelector('input[name="mgr-po-approval"]:checked').value === "true";
 
     const lineRows = document.querySelectorAll(".po-line-row");
     const lines = [];
     lineRows.forEach(row => {
-      const item_id = row.querySelector(".po-line-item").value;
-      const item_name = row.querySelector(".po-line-name").value;
-      const part_number = row.querySelector(".po-line-part").value;
+      const item_id = row.querySelector(".po-line-item").value || null;
+      const item_name = row.querySelector(".po-line-name").value.trim();
+      const part_number = row.querySelector(".po-line-part").value || null;
       const quantity = parseFloat(row.querySelector(".po-line-qty").value) || 0;
-      const unit = row.querySelector(".po-line-unit").value;
+      const unit = row.querySelector(".po-line-unit").value.trim() || "Nos";
       const rate = parseFloat(row.querySelector(".po-line-rate").value) || 0;
-      const tax_percent = parseFloat(row.querySelector(".po-line-tax").value) || 18.0;
+      const rawTax = parseFloat(row.querySelector(".po-line-tax").value);
+      const tax_percent = Number.isNaN(rawTax) ? 18.0 : rawTax;
 
       if (item_name && quantity > 0) {
         lines.push({ item_id, item_name, part_number, quantity, unit, rate, tax_percent });
@@ -1180,10 +1450,15 @@ window.openCreatePOModal = async function() {
       const res = await apiRequest("/api/v1/purchase-orders", {
         method: "POST",
         body: JSON.stringify({
-          vendor_id, delivery_date, payment_terms, delivery_terms, lines
+          vendor_id, delivery_date, payment_terms, delivery_terms, approval_required, lines
         })
       });
-      showToast(`Purchase Order ${res.number} created!`, "success");
+      if (submitImmediately) {
+        const sub = await apiRequest(`/api/v1/purchase-orders/${res.id}/submit`, { method: "POST" });
+        showToast(`PO ${res.number}: ${sub.message || "submitted"}`, "success");
+      } else {
+        showToast(`Purchase Order ${res.number} saved as draft!`, "success");
+      }
       closeModal();
       renderCurrentPage();
     } catch (err) {
@@ -1194,7 +1469,7 @@ window.openCreatePOModal = async function() {
 
 window.addPOLineRow = function() {
   const container = document.getElementById("po-lines-container");
-  const rowId = "pol-row-" + Date.now();
+  const rowId = "pol-row-" + (++poLineRowCounter);
   const div = document.createElement("div");
   div.className = "po-line-row";
   div.id = rowId;
@@ -1369,11 +1644,11 @@ window.openCreateGRNModal = async function() {
     e.preventDefault();
     const purchase_order_id = document.getElementById("grn-po-id").value;
     const received_date = document.getElementById("grn-date").value;
-    const transporter = document.getElementById("grn-transporter").value;
-    const lr_number = document.getElementById("grn-lr").value;
-    const vehicle_no = document.getElementById("grn-vehicle").value;
-    const supplier_invoice_no = document.getElementById("grn-inv-no").value;
-    const supplier_invoice_date = document.getElementById("grn-inv-date").value;
+    const transporter = document.getElementById("grn-transporter").value.trim() || null;
+    const lr_number = document.getElementById("grn-lr").value.trim() || null;
+    const vehicle_no = document.getElementById("grn-vehicle").value.trim() || null;
+    const supplier_invoice_no = document.getElementById("grn-inv-no").value.trim() || null;
+    const supplier_invoice_date = document.getElementById("grn-inv-date").value || null;
 
     const lineRows = document.querySelectorAll(".grn-line-row");
     const lines = [];
@@ -1382,10 +1657,10 @@ window.openCreateGRNModal = async function() {
       const received_qty = parseFloat(r.querySelector(".grn-rec-qty").value) || 0;
       const accepted_qty = parseFloat(r.querySelector(".grn-acc-qty").value) || 0;
       const rejected_qty = parseFloat(r.querySelector(".grn-rej-qty").value) || 0;
-      const rejection_reason = r.querySelector(".grn-rej-reason")?.value || "";
+      const rejection_reason = r.querySelector(".grn-rej-reason")?.value || null;
 
       if (received_qty > 0) {
-        if (accepted_qty + rejected_qty !== received_qty) {
+        if (Math.abs((accepted_qty + rejected_qty) - received_qty) > 0.001) {
           showToast(`Line error: Accepted (${accepted_qty}) + Rejected (${rejected_qty}) must equal Received (${received_qty})`, "error");
           return;
         }
@@ -1709,4 +1984,119 @@ window.deactivateUserAction = async function(userId, name) {
       renderCurrentPage();
     } catch (err) {}
   }
+};
+
+window.reactivateUserAction = async function(userId) {
+  try {
+    await apiRequest(`/api/v1/users/${userId}/reactivate`, { method: "POST" });
+    showToast("User reactivated", "success");
+    renderCurrentPage();
+  } catch (err) {}
+};
+
+window.searchItems = function(term) {
+  const lower = (term || "").toLowerCase();
+  document.querySelectorAll("#items-table tbody tr").forEach(row => {
+    row.style.display = row.textContent.toLowerCase().includes(lower) ? "" : "none";
+  });
+};
+
+window.viewPODetail = async function(poId) {
+  const po = await apiRequest(`/api/v1/purchase-orders/${poId}`);
+  openModal(`Purchase Order ${po.number}`, `
+    <div style="margin-bottom:14px;">
+      <div style="display:flex;justify-content:space-between;">
+        <div><strong>Vendor:</strong> ${escapeHtml(po.vendor_name)}</div>
+        <div><strong>Status:</strong> ${renderStatusBadge(po.status)}</div>
+      </div>
+      <div style="margin-top:6px;"><strong>Order Date:</strong> ${formatDate(po.order_date)} · <strong>Delivery:</strong> ${formatDate(po.delivery_date)}</div>
+      <div style="margin-top:6px;"><strong>Created By:</strong> ${escapeHtml(po.creator_name || '')} · <strong>Grand Total:</strong> ${formatCurrency(po.grand_total)}</div>
+    </div>
+    <h4>Line Items</h4>
+    <div class="table-responsive" style="margin-top:8px;">
+      <table class="table">
+        <thead><tr><th>Item</th><th>Qty</th><th>Received</th><th>Rate</th><th>GST %</th><th>Total</th></tr></thead>
+        <tbody>
+          ${po.lines.map(l => `
+            <tr>
+              <td><strong>${escapeHtml(l.item_name_snapshot)}</strong></td>
+              <td>${l.quantity} ${escapeHtml(l.unit)}</td>
+              <td>${l.received_qty} ${escapeHtml(l.unit)}</td>
+              <td>${formatCurrency(l.rate)}</td>
+              <td>${l.tax_percent}%</td>
+              <td><strong>${formatCurrency(l.line_total)}</strong></td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    </div>
+  `);
+};
+
+window.cancelPOModal = function(poId, poNumber) {
+  openModal(`Reject / Cancel PO ${poNumber}`, `
+    <p>Please provide a reason for cancelling this purchase order:</p>
+    <div class="form-group" style="margin-top:14px;">
+      <label class="form-label">Reason *</label>
+      <textarea id="po-cancel-reason" class="form-textarea" rows="3" required placeholder="Specify reason..."></textarea>
+    </div>
+    <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:16px;">
+      <button class="btn btn-secondary" onclick="closeModal()">Cancel</button>
+      <button class="btn btn-danger" onclick="confirmCancelPO('${poId}')">Confirm Cancel</button>
+    </div>
+  `);
+};
+
+window.confirmCancelPO = async function(poId) {
+  const reason = document.getElementById("po-cancel-reason").value.trim();
+  if (!reason) { showToast("Reason is required", "error"); return; }
+  try {
+    await apiRequest(`/api/v1/purchase-orders/${poId}/cancel`, {
+      method: "POST",
+      body: JSON.stringify({ reason })
+    });
+    showToast("Purchase order cancelled", "info");
+    closeModal();
+    renderCurrentPage();
+  } catch (_) {}
+};
+
+window.viewGRNDetail = async function(grnId) {
+  const grn = await apiRequest(`/api/v1/grns/${grnId}`);
+  openModal(`GRN ${grn.number}`, `
+    <div style="margin-bottom:14px;">
+      <div style="display:flex;justify-content:space-between;">
+        <div><strong>PO:</strong> ${escapeHtml(grn.po_number)} · <strong>Vendor:</strong> ${escapeHtml(grn.vendor_name)}</div>
+        <div><strong>Status:</strong> ${renderStatusBadge(grn.status)}</div>
+      </div>
+      <div style="margin-top:6px;"><strong>Received Date:</strong> ${formatDate(grn.received_date)} · <strong>By:</strong> ${escapeHtml(grn.receiver_name || '')}</div>
+      <div style="margin-top:6px;"><strong>LR / Transporter:</strong> ${escapeHtml(grn.lr_number || '—')} / ${escapeHtml(grn.transporter || '—')}</div>
+    </div>
+    <h4>Received Lines</h4>
+    <div class="table-responsive" style="margin-top:8px;">
+      <table class="table">
+        <thead><tr><th>Item</th><th>Ordered</th><th>Received</th><th>Accepted</th><th>Rejected</th></tr></thead>
+        <tbody>
+          ${grn.lines.map(l => `
+            <tr>
+              <td><strong>${escapeHtml(l.item_name_snapshot)}</strong></td>
+              <td>${l.ordered_qty} ${escapeHtml(l.unit)}</td>
+              <td>${l.received_qty} ${escapeHtml(l.unit)}</td>
+              <td>${l.accepted_qty} ${escapeHtml(l.unit)}</td>
+              <td>${l.rejected_qty} ${escapeHtml(l.unit)}</td>
+            </tr>
+          `).join("")}
+        </tbody>
+      </table>
+    </div>
+  `);
+};
+
+window.navigateTo = function(pageName) {
+  document.querySelectorAll(".nav-item").forEach(i => {
+    if (i.dataset.page === pageName) i.classList.add("active");
+    else i.classList.remove("active");
+  });
+  currentPage = pageName;
+  renderCurrentPage();
 };
