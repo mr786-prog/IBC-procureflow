@@ -628,7 +628,7 @@ async function renderItems(container) {
   container.innerHTML = `
     <div class="page-header">
       <div style="display:flex;align-items:center;gap:8px;"><input type="text" id="items-search" class="form-input" style="max-width:300px;" placeholder="Search SKU, name, part #..." oninput="searchItems(this.value)">${exportButtons('items')}</div>
-      <div style="display:flex;gap:8px;"><button class="btn btn-secondary" onclick="syncItemsFromZoho()">↻ Sync from Zoho</button><button class="btn btn-primary" onclick="openAddItemModal()">+ Add New Item</button></div>
+      <div style="display:flex;gap:8px;"><button class="btn btn-secondary" onclick="syncItemsFromZoho(this)">↻ Sync from Zoho</button><button class="btn btn-primary" onclick="openAddItemModal()">+ Add New Item</button></div>
     </div>
 
     <div class="card">
@@ -666,13 +666,25 @@ async function renderItems(container) {
   `;
 }
 
-window.syncItemsFromZoho = async function() {
+window.syncItemsFromZoho = async function(button) {
+  const originalText = button?.textContent;
+  if (button) {
+    button.disabled = true;
+    button.textContent = "Syncing from Zoho Books…";
+  }
   try {
     const result = await apiRequest("/api/v1/items/sync-zoho", { method: "POST" });
     showToast(`Zoho sync complete: ${result.created} added, ${result.updated} updated (${result.active} active, ${result.inactive} inactive)`, "success");
     currentPage = "items";
     renderCurrentPage();
-  } catch (_) {}
+  } catch (error) {
+    if (error instanceof TypeError) showToast("Could not reach the Zoho sync service. Check your connection and try again.", "error");
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.textContent = originalText;
+    }
+  }
 };
 
 // 8. VENDORS MASTER
