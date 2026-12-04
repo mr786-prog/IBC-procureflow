@@ -124,6 +124,14 @@ def _upsert_zoho_items_batch(conn, rows: list[tuple]) -> tuple[int, int]:
 
 
 def sync_zoho_items() -> dict[str, Any]:
+    # A catalogue GET can start a background refresh just before a manager
+    # clicks Sync. Serialize both paths so they cannot contend on the unique
+    # item indexes and trip the database statement timeout.
+    with _ZOHO_SYNC_LOCK:
+        return _sync_zoho_items_locked()
+
+
+def _sync_zoho_items_locked() -> dict[str, Any]:
     global _ZOHO_LAST_CHECK_AT
     if not settings.zoho_enabled:
         raise HTTPException(status_code=503, detail="ZOHO_CLIENT_ID and ZOHO_CLIENT_SECRET are required.")
