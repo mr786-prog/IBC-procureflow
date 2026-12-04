@@ -72,7 +72,7 @@ def download_export(entity: str, format: str = Query("xlsx", pattern="^(xlsx|exc
             query = query.replace("WHERE r.deleted_at IS NULL ORDER BY", "WHERE r.deleted_at IS NULL AND r.requested_by = ? ORDER BY")
         if entity == "items":
             if settings.zoho_enabled and settings.ZOHO_ORGANIZATION_ID:
-                query = query.replace("WHERE 1=1 ORDER BY", "WHERE source = 'zoho' ORDER BY")
+                query = query.replace("WHERE 1=1 ORDER BY", "WHERE source = 'zoho_books' ORDER BY")
             if user.get("role") != "manager":
                 query = query.replace("default_rate, default_tax_percent", "NULL AS default_rate, NULL AS default_tax_percent")
         if entity == "purchase-orders" and user.get("role") != "manager":

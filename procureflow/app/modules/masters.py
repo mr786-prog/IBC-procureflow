@@ -62,7 +62,8 @@ def list_items(
     cursor = conn.cursor()
     
     query = "SELECT * FROM items WHERE 1=1"
-    params = []
+    query += " AND source NOT IN (?, ?)"
+    params = ["zoho", "zoho_inventory_legacy"]
     if active_only:
         query += " AND active = 1"
     if q:
@@ -72,7 +73,7 @@ def list_items(
         
     # Put successfully synced Zoho Books rows first so local demo/manual rows
     # cannot crowd the Zoho catalogue out of the dropdown response limit.
-    query += " ORDER BY CASE WHEN source = 'zoho' THEN 0 ELSE 1 END, name ASC LIMIT 500"
+    query += " ORDER BY CASE WHEN source = 'zoho_books' THEN 0 ELSE 1 END, name ASC LIMIT 500"
     cursor.execute(query, params)
     rows = cursor.fetchall()
     

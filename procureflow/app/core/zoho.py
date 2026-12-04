@@ -74,7 +74,7 @@ def _zoho_item(item: dict[str, Any], now: str) -> tuple:
         item.get("description") or item.get("purchase_description"), item.get("part_number"),
         item.get("hsn_or_sac"), item.get("unit") or "pcs", rate, tax, "INR",
         1 if str(item.get("status", "active")).lower() == "active" else 0,
-        "zoho", "{}", now, now,
+        "zoho_books", "{}", now, now,
     )
 
 
@@ -181,6 +181,12 @@ def sync_zoho_items() -> dict[str, Any]:
                 break
             page += 1
         _save_setting(conn, "zoho_items_last_sync", now)
+        # Rows imported before the Books integration were Inventory records
+        # with the generic `zoho` source. Retain them for historical foreign
+        # keys, but keep them out of the Books catalogue.
+        conn.execute(
+            "UPDATE items SET source = 'zoho_inventory_legacy', active = 0 WHERE source = 'zoho'"
+        )
         conn.commit()
         _ZOHO_LAST_CHECK_AT = time.monotonic()
         return {

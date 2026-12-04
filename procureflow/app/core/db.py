@@ -463,7 +463,7 @@ def _apply_schema_and_seed(conn, *, is_postgres: bool, should_seed: bool):
             default_tax_percent REAL NOT NULL DEFAULT 18.0,
             currency            TEXT NOT NULL DEFAULT 'INR',
             active              INTEGER NOT NULL DEFAULT 1,
-            source              TEXT NOT NULL DEFAULT 'manual',  -- 'manual' | 'zoho'
+            source              TEXT NOT NULL DEFAULT 'manual',  -- 'manual' | 'zoho_books' | legacy Zoho Inventory
             custom_values       TEXT DEFAULT '{}',
             created_at          TEXT NOT NULL,
             updated_at          TEXT NOT NULL
