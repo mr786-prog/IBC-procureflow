@@ -622,6 +622,21 @@ async function renderGRNs(container) {
 }
 
 // 7. ITEMS MASTER
+function renderItemRows(items) {
+  return items.map(it => `
+    <tr>
+      <td><code>${escapeHtml(it.sku)}</code></td>
+      <td><span class="badge ${it.source === 'zoho_books' ? 'badge-approved' : 'badge-draft'}">${it.source === 'zoho_books' ? 'Zoho Books' : 'Local'}</span></td>
+      <td><strong>${escapeHtml(it.name)}</strong><br><small style="color:#64748b;">${escapeHtml(it.description || '')}</small></td>
+      <td>${escapeHtml(it.part_number || '-')}</td>
+      <td>${escapeHtml(it.hsn_code || '7318')}</td>
+      <td>${escapeHtml(it.unit)}</td>
+      <td>${formatCurrency(it.default_rate)}</td>
+      <td>${it.default_tax_percent}%</td>
+    </tr>
+  `).join("");
+}
+
 async function renderItems(container) {
   const items = await apiRequest("/api/v1/items?active_only=false");
 
@@ -673,12 +688,36 @@ window.syncItemsFromZoho = async function(button) {
     button.textContent = "Syncing from Zoho Books…";
   }
   try {
-    const result = await apiRequest("/api/v1/items/sync-zoho", { method: "POST" });
-    showToast(`Zoho sync complete: ${result.created} added, ${result.updated} updated (${result.active} active, ${result.inactive} inactive)`, "success");
-    currentPage = "items";
-    renderCurrentPage();
+    const job = await apiRequest("/api/v1/items/sync-zoho", { method: "POST" });
+    if (!job.job_id) throw new Error("The Zoho sync job did not start.");
+    let lastProcessed = -1;
+    while (true) {
+      const status = await apiRequest(`/api/v1/items/sync-zoho/status?job_id=${encodeURIComponent(job.job_id)}`);
+      if (button && status.state === "running") {
+        button.textContent = `Syncing: ${status.processed || 0} processed, ${status.created || 0} new`;
+      }
+      if (status.processed !== lastProcessed) {
+        lastProcessed = status.processed;
+        const items = await apiRequest("/api/v1/items?active_only=false");
+        const rows = document.querySelector("#items-table tbody");
+        if (rows) {
+          rows.innerHTML = renderItemRows(items);
+          searchItems(document.getElementById("items-search")?.value || "");
+        }
+      }
+      if (status.state === "complete") {
+        showToast(`Zoho Books sync complete: ${status.created} added, ${status.updated} updated (${status.active} active, ${status.inactive} inactive)`, "success");
+        break;
+      }
+      if (status.state === "failed") {
+        showToast(status.error || "Zoho Books sync failed.", "error");
+        break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 1200));
+    }
   } catch (error) {
     if (error instanceof TypeError) showToast("Could not reach the Zoho sync service. Check your connection and try again.", "error");
+    else if (error?.message === "The Zoho sync job did not start.") showToast(error.message, "error");
   } finally {
     if (button) {
       button.disabled = false;

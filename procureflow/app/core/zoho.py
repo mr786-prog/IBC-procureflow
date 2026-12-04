@@ -4,7 +4,8 @@ import logging
 import threading
 import time
 from datetime import datetime, timezone, timedelta
-from typing import Any
+from typing import Any, Callable, Optional
+import uuid
 
 import requests
 from fastapi import HTTPException
@@ -15,6 +16,8 @@ from .db import get_connection
 _ZOHO_SYNC_LOCK = threading.Lock()
 _ZOHO_SYNC_RUNNING = False
 _ZOHO_LAST_CHECK_AT = 0.0
+_ZOHO_JOB_STATUS_LOCK = threading.Lock()
+_ZOHO_JOB_STATUS: dict[str, Any] = {"state": "idle"}
 _logger = logging.getLogger(__name__)
 
 
@@ -123,15 +126,15 @@ def _upsert_zoho_items_batch(conn, rows: list[tuple]) -> tuple[int, int]:
     return created, updated
 
 
-def sync_zoho_items() -> dict[str, Any]:
+def sync_zoho_items(progress_callback: Optional[Callable[[dict[str, Any]], None]] = None) -> dict[str, Any]:
     # A catalogue GET can start a background refresh just before a manager
     # clicks Sync. Serialize both paths so they cannot contend on the unique
     # item indexes and trip the database statement timeout.
     with _ZOHO_SYNC_LOCK:
-        return _sync_zoho_items_locked()
+        return _sync_zoho_items_locked(progress_callback)
 
 
-def _sync_zoho_items_locked() -> dict[str, Any]:
+def _sync_zoho_items_locked(progress_callback: Optional[Callable[[dict[str, Any]], None]] = None) -> dict[str, Any]:
     global _ZOHO_LAST_CHECK_AT
     if not settings.zoho_enabled:
         raise HTTPException(status_code=503, detail="ZOHO_CLIENT_ID and ZOHO_CLIENT_SECRET are required.")
@@ -185,6 +188,16 @@ def _sync_zoho_items_locked() -> dict[str, Any]:
             c_inc, u_inc = _upsert_zoho_items_batch(conn, page_rows)
             created += c_inc
             updated += u_inc
+            conn.commit()
+            if progress_callback:
+                progress_callback({
+                    "page": page,
+                    "processed": active_count + inactive_count,
+                    "created": created,
+                    "updated": updated,
+                    "active": active_count,
+                    "inactive": inactive_count,
+                })
             if len(items) < 200:
                 break
             page += 1
@@ -203,6 +216,62 @@ def _sync_zoho_items_locked() -> dict[str, Any]:
         }
     finally:
         conn.close()
+
+
+def get_zoho_item_sync_status(job_id: str) -> dict[str, Any]:
+    with _ZOHO_JOB_STATUS_LOCK:
+        if _ZOHO_JOB_STATUS.get("job_id") != job_id:
+            raise HTTPException(status_code=404, detail="Zoho sync job not found or expired.")
+        return dict(_ZOHO_JOB_STATUS)
+
+
+def start_zoho_item_sync() -> dict[str, Any]:
+    with _ZOHO_JOB_STATUS_LOCK:
+        if _ZOHO_JOB_STATUS.get("state") == "running":
+            return dict(_ZOHO_JOB_STATUS)
+        job_id = uuid.uuid4().hex
+        _ZOHO_JOB_STATUS.clear()
+        _ZOHO_JOB_STATUS.update({
+            "job_id": job_id, "state": "running", "page": 0, "processed": 0,
+            "created": 0, "updated": 0, "active": 0, "inactive": 0,
+            "started_at": datetime.now(timezone.utc).isoformat(),
+        })
+    threading.Thread(target=_run_zoho_item_sync, args=(job_id,), daemon=True).start()
+    with _ZOHO_JOB_STATUS_LOCK:
+        return dict(_ZOHO_JOB_STATUS)
+
+
+def _run_zoho_item_sync(job_id: str) -> None:
+    def report_progress(progress: dict[str, Any]) -> None:
+        with _ZOHO_JOB_STATUS_LOCK:
+            if _ZOHO_JOB_STATUS.get("job_id") == job_id:
+                _ZOHO_JOB_STATUS.update(progress)
+
+    try:
+        result = sync_zoho_items(report_progress)
+        with _ZOHO_JOB_STATUS_LOCK:
+            if _ZOHO_JOB_STATUS.get("job_id") == job_id:
+                _ZOHO_JOB_STATUS.update(result)
+                _ZOHO_JOB_STATUS.update({
+                    "state": "complete", "finished_at": datetime.now(timezone.utc).isoformat(),
+                })
+    except HTTPException as exc:
+        error = str(exc.detail)
+        _logger.warning("Zoho Books item sync failed: %s", error)
+        with _ZOHO_JOB_STATUS_LOCK:
+            if _ZOHO_JOB_STATUS.get("job_id") == job_id:
+                _ZOHO_JOB_STATUS.update({
+                    "state": "failed", "error": error,
+                    "finished_at": datetime.now(timezone.utc).isoformat(),
+                })
+    except Exception as exc:
+        _logger.exception("Zoho Books item sync failed")
+        with _ZOHO_JOB_STATUS_LOCK:
+            if _ZOHO_JOB_STATUS.get("job_id") == job_id:
+                _ZOHO_JOB_STATUS.update({
+                    "state": "failed", "error": f"Sync failed: {exc}",
+                    "finished_at": datetime.now(timezone.utc).isoformat(),
+                })
 
 
 def _background_zoho_sync() -> None:
