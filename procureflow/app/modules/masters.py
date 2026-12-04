@@ -70,7 +70,9 @@ def list_items(
         term = f"%{q.strip()}%"
         params.extend([term, term, term])
         
-    query += " ORDER BY name ASC LIMIT 100"
+    # Put successfully synced Zoho Books rows first so local demo/manual rows
+    # cannot crowd the Zoho catalogue out of the dropdown response limit.
+    query += " ORDER BY CASE WHEN source = 'zoho' THEN 0 ELSE 1 END, name ASC LIMIT 500"
     cursor.execute(query, params)
     rows = cursor.fetchall()
     

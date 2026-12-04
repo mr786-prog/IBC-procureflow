@@ -619,6 +619,7 @@ async function renderCatalogue(container) {
           <thead>
             <tr>
               <th>SKU</th>
+              <th>Source</th>
               <th>Item Name</th>
               <th>Part Number</th>
               <th>Description</th>
@@ -629,6 +630,7 @@ async function renderCatalogue(container) {
             ${items.map(i => `
               <tr>
                 <td><code>${escapeHtml(i.sku)}</code></td>
+                <td>${i.source === 'zoho' ? 'Zoho Books' : 'Local'}</td>
                 <td><strong>${escapeHtml(i.name)}</strong></td>
                 <td>${i.part_number || '—'}</td>
                 <td style="color:#64748b;">${escapeHtml(i.description || '—')}</td>

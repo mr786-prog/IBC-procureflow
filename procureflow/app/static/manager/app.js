@@ -637,6 +637,7 @@ async function renderItems(container) {
           <thead>
             <tr>
               <th>SKU</th>
+              <th>Source</th>
               <th>Item Name</th>
               <th>Part Number</th>
               <th>HSN</th>
@@ -649,6 +650,7 @@ async function renderItems(container) {
             ${items.map(it => `
               <tr>
                 <td><code>${escapeHtml(it.sku)}</code></td>
+                <td><span class="badge ${it.source === 'zoho' ? 'badge-approved' : 'badge-draft'}">${it.source === 'zoho' ? 'Zoho Books' : 'Local'}</span></td>
                 <td><strong>${escapeHtml(it.name)}</strong><br><small style="color:#64748b;">${escapeHtml(it.description || '')}</small></td>
                 <td>${escapeHtml(it.part_number || '—')}</td>
                 <td>${escapeHtml(it.hsn_code || '7318')}</td>

@@ -96,8 +96,10 @@ def _upsert_zoho_items_batch(conn, rows: list[tuple]) -> tuple[int, int]:
         zoho_id = values[1]
         sku = values[2]
         owner = sku_owners.get(sku)
-        if owner is not None and owner != zoho_id:
+        if sku in sku_owners and owner != zoho_id:
             sku = f"zoho-{zoho_id}"
+            while sku in sku_owners and sku_owners[sku] != zoho_id:
+                sku = f"zoho-{zoho_id}-{len(sku_owners)}"
             values[2] = sku
         sku_owners[sku] = zoho_id
         if zoho_id in existing_zoho_ids:

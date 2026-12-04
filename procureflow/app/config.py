@@ -155,7 +155,9 @@ class Settings(BaseModel):
     ZOHO_CLIENT_SECRET:   str = os.getenv("ZOHO_CLIENT_SECRET", "").strip()
     ZOHO_REDIRECT_URI:    str = os.getenv("ZOHO_REDIRECT_URI", "")
     ZOHO_ORGANIZATION_ID: str = os.getenv("ZOHO_ORGANIZATION_ID", "").strip()
-    ZOHO_API_BASE_URL:    str = os.getenv("ZOHO_API_BASE_URL", "https://www.zohoapis.in/books/v3").rstrip("/")
+    ZOHO_API_BASE_URL:    str = os.getenv(
+        "ZOHO_API_BASE_URL", "https://www.zohoapis.in/books/v3"
+    ).rstrip("/").replace("/inventory/v1", "/books/v3")
 
     @property
     def zoho_enabled(self) -> bool:
