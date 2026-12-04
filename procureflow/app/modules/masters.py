@@ -8,7 +8,6 @@ from ..core.security import get_current_user
 from ..core.permissions import require_manager, require_procure_access
 from ..core.audit import log_audit
 from ..core.zoho import maybe_sync_zoho_items, sync_zoho_items
-from ..config import settings
 
 router = APIRouter(prefix="/api/v1", tags=["masters"])
 
@@ -55,7 +54,7 @@ class ItemCreate(BaseModel):
 @router.get("/items")
 def list_items(
     q: Optional[str] = Query(None, description="Search query"),
-    active_only: bool = True,
+    active_only: bool = False,
     user: dict = Depends(get_current_user)
 ):
     maybe_sync_zoho_items()
@@ -64,12 +63,6 @@ def list_items(
     
     query = "SELECT * FROM items WHERE 1=1"
     params = []
-    # Once Zoho is configured, it is the catalogue source of truth. Keep the
-    # old locally-created rows for referential integrity, but never show them
-    # in the active item catalogue.
-    if settings.zoho_enabled and settings.ZOHO_ORGANIZATION_ID:
-        query += " AND source = ?"
-        params.append("zoho")
     if active_only:
         query += " AND active = 1"
     if q:

@@ -845,6 +845,7 @@ async function renderTeam(container) {
                   ` : `
                     <button class="btn btn-primary btn-sm" onclick="reactivateUserAction(${jsArg(u.id)})">Reactivate</button>
                   `}
+                  ${u.id !== currentUser.id ? `<button class="btn btn-danger btn-sm" onclick="deleteUserAction(${jsArg(u.id)}, ${jsArg(u.full_name)})">Delete</button>` : ''}
                 </td>
               </tr>
             `).join("")}
@@ -895,15 +896,18 @@ async function renderSettings(container) {
           <div class="form-group">
             <label class="form-label">Current Password</label>
             <input type="password" id="current_password" class="form-input" placeholder="••••••••" autocomplete="current-password" required>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="const p=document.getElementById('current_password'); p.type=p.type==='password'?'text':'password'; this.textContent=p.type==='password'?'Show password':'Hide password';">Show password</button>
             <small style="color:#64748b;">Enter your current initial/bootstrap password.</small>
           </div>
           <div class="form-group">
             <label class="form-label">New Password</label>
             <input type="password" id="new_password" class="form-input" placeholder="At least 8 characters" autocomplete="new-password" minlength="8" required>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="const p=document.getElementById('new_password'); p.type=p.type==='password'?'text':'password'; this.textContent=p.type==='password'?'Show password':'Hide password';">Show password</button>
           </div>
           <div class="form-group">
             <label class="form-label">Confirm New Password</label>
             <input type="password" id="confirm_password" class="form-input" placeholder="Confirm new password" autocomplete="new-password" minlength="8" required>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="const p=document.getElementById('confirm_password'); p.type=p.type==='password'?'text':'password'; this.textContent=p.type==='password'?'Show password':'Hide password';">Show password</button>
           </div>
           <button type="submit" class="btn btn-primary">Update Password</button>
         </form>
@@ -911,7 +915,7 @@ async function renderSettings(container) {
     </div>
 
     <div class="card" style="margin-bottom:20px;">
-      <h3 style="margin-bottom:8px;">Zoho Inventory</h3>
+      <h3 style="margin-bottom:8px;">Zoho Books</h3>
       <p style="color:#64748b;margin-bottom:14px;">Zoho is the master item catalogue. Connect it before syncing items.</p>
       <a class="btn btn-secondary" href="/api/v1/auth/zoho/login">Connect / Reconnect Zoho</a>
     </div>
@@ -1907,6 +1911,7 @@ window.openInviteUserModal = async function() {
       <div class="form-group">
         <label class="form-label" for="u-password">Set Password (optional)</label>
         <input type="password" id="u-password" class="form-input" minlength="8" maxlength="256" autocomplete="new-password" placeholder="At least 8 characters">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="const p=document.getElementById('u-password'); p.type=p.type==='password'?'text':'password'; this.textContent=p.type==='password'?'Show password':'Hide password';">Show password</button>
         <small style="color:#64748b;">Set a password now, or leave blank to create an invitation link for the user to set one.</small>
       </div>
       <div style="background:#f8fafc; padding:12px; border-radius:6px; margin-bottom:16px;">
@@ -1992,6 +1997,15 @@ window.reactivateUserAction = async function(userId) {
     showToast("User reactivated", "success");
     renderCurrentPage();
   } catch (err) {}
+};
+
+window.deleteUserAction = async function(userId, name) {
+  if (!confirm(`Permanently delete ${name}'s account? Accounts linked to procurement records cannot be deleted; deactivate those accounts instead.`)) return;
+  try {
+    await apiRequest(`/api/v1/users/${userId}`, { method: "DELETE" });
+    showToast("Account deleted", "success");
+    renderCurrentPage();
+  } catch (_) {}
 };
 
 window.searchItems = function(term) {

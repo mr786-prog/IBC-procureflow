@@ -1,4 +1,4 @@
-"""Zoho Inventory item synchronisation."""
+"""Zoho Books item synchronisation."""
 
 import logging
 import threading
@@ -43,9 +43,14 @@ def _access_token(conn) -> str:
               "client_secret": settings.ZOHO_CLIENT_SECRET, "grant_type": "refresh_token"},
         timeout=15,
     )
-    if not response.ok or not response.json().get("access_token"):
-        raise HTTPException(status_code=502, detail="Zoho token refresh failed. Reconnect Zoho.")
-    access_token = response.json()["access_token"]
+    try:
+        token_data = response.json()
+    except ValueError:
+        token_data = {}
+    if not response.ok or not token_data.get("access_token"):
+        reason = token_data.get("error") or f"HTTP {response.status_code}"
+        raise HTTPException(status_code=502, detail=f"Zoho token refresh failed ({reason}). Reconnect Zoho.")
+    access_token = token_data["access_token"]
     _save_setting(conn, "zoho_access_token", access_token)
     conn.commit()
     return access_token
@@ -128,19 +133,35 @@ def sync_zoho_items() -> dict[str, Any]:
         page, created, updated, active_count, inactive_count = 1, 0, 0, 0, 0
         now = datetime.now(timezone.utc).isoformat()
         while True:
-            response = requests.get(
-                f"{settings.ZOHO_API_BASE_URL}/items",
-                headers={"Authorization": f"Zoho-oauthtoken {access_token}"},
-                params={"organization_id": settings.ZOHO_ORGANIZATION_ID, "page": page, "per_page": 200},
-                timeout=30,
-            )
-            if response.status_code == 401 and _setting(conn, "zoho_refresh_token"):
-                _save_setting(conn, "zoho_access_token", "")
-                access_token = _access_token(conn)
-                continue
+            refreshed_after_unauthorized = False
+            while True:
+                response = requests.get(
+                    f"{settings.ZOHO_API_BASE_URL}/items",
+                    headers={"Authorization": f"Zoho-oauthtoken {access_token}"},
+                    params={"organization_id": settings.ZOHO_ORGANIZATION_ID, "page": page, "per_page": 200},
+                    timeout=30,
+                )
+                if response.status_code == 401 and _setting(conn, "zoho_refresh_token") and not refreshed_after_unauthorized:
+                    _save_setting(conn, "zoho_access_token", "")
+                    access_token = _access_token(conn)
+                    refreshed_after_unauthorized = True
+                    continue
+                break
             if not response.ok:
-                raise HTTPException(status_code=502, detail=f"Zoho item request failed ({response.status_code}).")
-            items = response.json().get("items", [])
+                try:
+                    error_body = response.json()
+                    reason = error_body.get("message") or error_body.get("code")
+                except ValueError:
+                    reason = None
+                reason = f": {reason}" if reason else ""
+                raise HTTPException(status_code=502, detail=f"Zoho Books item request failed ({response.status_code}){reason}.")
+            try:
+                payload = response.json()
+            except ValueError:
+                raise HTTPException(status_code=502, detail="Zoho Books returned an invalid response.")
+            if payload.get("code", 0) not in (0, "0"):
+                raise HTTPException(status_code=502, detail=f"Zoho Books item request failed ({payload.get('code')}): {payload.get('message', 'Unknown Zoho error')}.")
+            items = payload.get("items", [])
             if not items:
                 break
             page_rows: list[tuple] = []

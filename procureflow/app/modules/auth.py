@@ -88,7 +88,7 @@ class LoginRequest(BaseModel):
 
 class AcceptInvitationRequest(BaseModel):
     token:    str = Field(min_length=32, max_length=256)
-    password: str = Field(min_length=12, max_length=256)
+    password: str = Field(min_length=8, max_length=256)
 
 
 class ProfileUpdateRequest(BaseModel):
@@ -189,9 +189,6 @@ def change_password(payload: ChangePasswordRequest, request: Request, user: dict
 
     if not verify_password(payload.current_password, row["password_hash"]):
         raise HTTPException(status_code=400, detail="Incorrect current password.")
-
-    if payload.current_password == payload.new_password:
-        raise HTTPException(status_code=422, detail="New password must be different from current password.")
 
     new_hash = hash_password(payload.new_password)
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -598,8 +595,8 @@ def google_callback(code: str, state: str, request: Request, response: Response)
 _ZOHO_AUTH_URL  = "https://accounts.zoho.in/oauth/v2/auth"
 _ZOHO_TOKEN_URL = "https://accounts.zoho.in/oauth/v2/token"
 
-# Scopes required for Zoho Books / Inventory item and vendor sync
-_ZOHO_SCOPES = "ZohoBooks.items.READ,ZohoBooks.contacts.READ,ZohoInventory.items.READ"
+# Scope required for Zoho Books item sync
+_ZOHO_SCOPES = "ZohoBooks.items.READ"
 
 
 def _require_zoho():

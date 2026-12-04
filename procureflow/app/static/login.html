@@ -145,6 +145,7 @@
         <label class="form-label" for="password">Password</label>
         <input type="password" id="password" class="form-input"
                placeholder="••••••••" autocomplete="current-password" required>
+        <button type="button" class="btn btn-secondary btn-sm" style="margin-top:6px;" onclick="const p=document.getElementById('password'); p.type=p.type==='password'?'text':'password'; this.textContent=p.type==='password'?'Show password':'Hide password';">Show password</button>
       </div>
       <button type="submit" class="btn btn-primary" style="width: 100%; padding: 10px;">
         Sign In

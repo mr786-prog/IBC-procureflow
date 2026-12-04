@@ -216,3 +216,35 @@ def reactivate_user(user_id: str, request: Request, user: dict = Depends(get_cur
     )
 
     return {"status": "success", "message": "User reactivated successfully"}
+
+@router.delete("/{user_id}")
+def delete_user(user_id: str, request: Request, user: dict = Depends(get_current_user)):
+    require_manager(user)
+    if user_id == user["id"]:
+        raise HTTPException(status_code=400, detail="You cannot delete your own account.")
+
+    conn = get_connection()
+    target = conn.execute("SELECT id, email, full_name, role, status FROM profiles WHERE id = ?", (user_id,)).fetchone()
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+    target = dict(target)
+    if target["role"] == "manager" and target["status"] == "active":
+        count = conn.execute("SELECT COUNT(*) FROM profiles WHERE role = 'manager' AND status = 'active'").fetchone()[0]
+        if count <= 1:
+            raise HTTPException(status_code=400, detail="Cannot delete the last active manager.")
+
+    try:
+        with conn:
+            conn.execute("DELETE FROM profiles WHERE id = ?", (user_id,))
+    except Exception as exc:
+        if "foreign key" in str(exc).lower() or "constraint" in str(exc).lower():
+            raise HTTPException(status_code=409, detail="This account is linked to procurement records and cannot be deleted. Deactivate it instead.")
+        raise
+    invalidate_session_cache(user_id=user_id)
+    log_audit(
+        action="user.delete", entity_type="profile", entity_id=user_id,
+        actor_id=user["id"], actor_email=user["email"],
+        before_data={"email": target["email"], "full_name": target["full_name"], "role": target["role"], "status": target["status"]},
+        ip=request.client.host if request.client else None,
+    )
+    return {"status": "success", "message": "User account deleted"}

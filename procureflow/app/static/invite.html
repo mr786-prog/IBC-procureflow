@@ -24,17 +24,24 @@
       <img src="/static/shared/img/ibc-logo.jpeg" alt="IBC - Industrial Bolt Centre">
     </div>
     <h1 style="font-size: 1.35rem; margin-top: 0;">Set up your account</h1>
-    <p style="color: #64748b; font-size: 14px;">Choose a secure password with at least 12 characters for your IBC ProcureFlow account.</p>
+    <p style="color: #64748b; font-size: 14px;">Choose a password with at least 8 characters for your IBC ProcureFlow account.</p>
     <form id="setup-form">
       <label for="password">New password</label>
-      <input id="password" type="password" minlength="12" maxlength="256" autocomplete="new-password" required>
+      <input id="password" type="password" minlength="8" maxlength="256" autocomplete="new-password" required>
+      <button type="button" onclick="togglePassword('password', this)">Show password</button>
       <label for="confirm">Confirm password</label>
-      <input id="confirm" type="password" minlength="12" maxlength="256" autocomplete="new-password" required>
+      <input id="confirm" type="password" minlength="8" maxlength="256" autocomplete="new-password" required>
+      <button type="button" onclick="togglePassword('confirm', this)">Show password</button>
       <button type="submit">Create account</button>
     </form>
     <div id="message" role="alert"></div>
   </main>
   <script>
+    function togglePassword(id, button) {
+      const input = document.getElementById(id);
+      input.type = input.type === "password" ? "text" : "password";
+      button.textContent = input.type === "password" ? "Show password" : "Hide password";
+    }
     const inviteToken = new URLSearchParams(location.hash.slice(1)).get("token") || "";
     history.replaceState(null, "", location.pathname);
     document.getElementById("setup-form").addEventListener("submit", async (event) => {

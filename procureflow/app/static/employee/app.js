@@ -37,6 +37,7 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   document.getElementById("header-emp-name").textContent = currentUser.full_name;
   document.getElementById("header-emp-dept").textContent = `${currentUser.department_name || 'Plant'} (${currentUser.role})`;
+  if (currentUser.role === "manager") document.getElementById("manager-portal-link").hidden = false;
   document.querySelectorAll('.nav-item[data-page="enquiries"], .nav-item[data-page="pos"]').forEach(el => { if (!currentUser.can_procure && currentUser.role !== "manager") el.hidden = true; });
   document.querySelector('.nav-item[data-page="grns"]').hidden = !currentUser.can_receive && currentUser.role !== "manager";
   document.querySelector('.nav-item[data-page="lrs"]').hidden = !currentUser.can_receive && currentUser.role !== "manager";
@@ -717,14 +718,17 @@ async function renderProfile(container) {
           <div class="form-group">
             <label class="form-label">Current Password</label>
             <input type="password" id="emp_current_password" class="form-input" placeholder="••••••••" autocomplete="current-password" required>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="const p=document.getElementById('emp_current_password'); p.type=p.type==='password'?'text':'password'; this.textContent=p.type==='password'?'Show password':'Hide password';">Show password</button>
           </div>
           <div class="form-group">
             <label class="form-label">New Password</label>
             <input type="password" id="emp_new_password" class="form-input" placeholder="At least 8 characters" autocomplete="new-password" minlength="8" required>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="const p=document.getElementById('emp_new_password'); p.type=p.type==='password'?'text':'password'; this.textContent=p.type==='password'?'Show password':'Hide password';">Show password</button>
           </div>
           <div class="form-group">
             <label class="form-label">Confirm New Password</label>
             <input type="password" id="emp_confirm_password" class="form-input" placeholder="Repeat new password" autocomplete="new-password" minlength="8" required>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="const p=document.getElementById('emp_confirm_password'); p.type=p.type==='password'?'text':'password'; this.textContent=p.type==='password'?'Show password':'Hide password';">Show password</button>
           </div>
           <button type="submit" class="btn btn-primary">Update Password</button>
         </form>
