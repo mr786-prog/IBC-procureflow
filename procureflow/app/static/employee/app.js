@@ -380,7 +380,11 @@ window.addEmpPRLineRow = function() {
   div.innerHTML = `
     <div>
       <label class="form-label" style="font-size:10px;">Catalogue Item</label>
-      <select class="form-select emp-pr-item" onchange="onEmpPRItemSelect(this, '${rowId}')">
+      <input type="search" class="form-input emp-pr-catalogue-input" list="${rowId}-catalogue" placeholder="Choose or type an item name..." oninput="searchEmpPRCatalogue(this, '${rowId}')" autocomplete="off">
+      <datalist id="${rowId}-catalogue">
+        ${(window.employeeCatalogItems || []).map(i => `<option value="${escapeHtml(i.name)} (SKU: ${escapeHtml(i.sku)})"></option>`).join("")}
+      </datalist>
+      <select class="form-select emp-pr-item" style="display:none;" onchange="onEmpPRItemSelect(this, '${rowId}')">
         <option value="">-- Choose Item from Catalogue --</option>
         ${(window.employeeCatalogItems || []).map(i => `<option value="${escapeHtml(i.id)}" data-name="${escapeHtml(i.name)}" data-part="${escapeHtml(i.part_number||'')}" data-unit="${escapeHtml(i.unit)}">${escapeHtml(i.name)} (SKU: ${escapeHtml(i.sku)})</option>`).join("")}
       </select>
@@ -447,6 +451,15 @@ window.onEmpPRItemSelect = function(selectEl, rowId) {
     row.querySelector(".emp-pr-part").value = selected.dataset.part;
     row.querySelector(".emp-pr-unit").value = selected.dataset.unit;
   }
+};
+
+window.searchEmpPRCatalogue = function(input, rowId) {
+  const row = document.getElementById(rowId);
+  const select = row?.querySelector(".emp-pr-item");
+  if (!select) return;
+  const match = Array.from(select.options).find(option => option.value && option.textContent === input.value);
+  select.value = match ? match.value : "";
+  if (match) onEmpPRItemSelect(select, rowId);
 };
 
 window.savePR = async function(submitImmediately) {

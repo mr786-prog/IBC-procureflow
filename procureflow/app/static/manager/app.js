@@ -1241,12 +1241,6 @@ window.openCreatePRModal = async function() {
       </div>
 
       <div class="form-group">
-        <label class="form-label">Approval</label>
-        <label style="margin-right:16px"><input type="radio" name="mgr-pr-approval" value="true" checked> Manager approval required</label>
-        <label><input type="radio" name="mgr-pr-approval" value="false"> Auto-approve (no manager approval required)</label>
-      </div>
-
-      <div class="form-group">
         <label class="form-label">Business Purpose / Reason *</label>
         <input type="text" id="mgr-pr-purpose" class="form-input" placeholder="e.g. Monthly fastener replenishment / Machine maintenance" required>
       </div>
@@ -1281,7 +1275,11 @@ window.addMgrPRLineRow = function() {
   div.innerHTML = `
     <div>
       <label class="form-label" style="font-size:10px;">Catalogue Item</label>
-      <select class="form-select mgr-pr-item" onchange="onMgrPRItemSelect(this, '${rowId}')">
+      <input type="search" class="form-input mgr-pr-catalogue-input" list="${rowId}-catalogue" placeholder="Choose or type an item name..." oninput="searchMgrPRCatalogue(this, '${rowId}')" autocomplete="off">
+      <datalist id="${rowId}-catalogue">
+        ${(window.mgrPRItemsMaster || []).map(i => `<option value="${escapeHtml(i.name)} (${escapeHtml(i.sku)})"></option>`).join("")}
+      </datalist>
+      <select class="form-select mgr-pr-item" style="display:none;" onchange="onMgrPRItemSelect(this, '${rowId}')">
         <option value="">-- Choose Item from Catalogue --</option>
         ${(window.mgrPRItemsMaster || []).map(i => `<option value="${escapeHtml(i.id)}" data-name="${escapeHtml(i.name)}" data-part="${escapeHtml(i.part_number||'')}" data-unit="${escapeHtml(i.unit)}">${escapeHtml(i.name)} (${escapeHtml(i.sku)})</option>`).join("")}
       </select>
@@ -1350,12 +1348,21 @@ window.onMgrPRItemSelect = function(selectEl, rowId) {
   }
 };
 
+window.searchMgrPRCatalogue = function(input, rowId) {
+  const row = document.getElementById(rowId);
+  const select = row?.querySelector(".mgr-pr-item");
+  if (!select) return;
+  const match = Array.from(select.options).find(option => option.value && option.textContent === input.value);
+  select.value = match ? match.value : "";
+  if (match) onMgrPRItemSelect(select, rowId);
+};
+
 window.saveMgrPR = async function(submitImmediately) {
   const department_id = document.getElementById("mgr-pr-dept").value;
   const required_by = document.getElementById("mgr-pr-required-by").value;
   const priority = document.getElementById("mgr-pr-priority").value;
   const purpose = document.getElementById("mgr-pr-purpose").value.trim();
-  const approval_required = document.querySelector('input[name="mgr-pr-approval"]:checked').value === "true";
+  const approval_required = false;
 
   if (!purpose) {
     showToast("Please enter a purpose for this requisition", "error");
@@ -1391,7 +1398,7 @@ window.saveMgrPR = async function(submitImmediately) {
     });
     if (submitImmediately) {
       await apiRequest(`/api/v1/requisitions/${res.id}/submit`, { method: "POST" });
-      showToast(approval_required ? `PR ${res.number} submitted for approval.` : `PR ${res.number} submitted and approved.`, "success");
+      showToast(`PR ${res.number} submitted and approved.`, "success");
     } else {
       showToast(`PR ${res.number} saved as draft.`, "success");
     }

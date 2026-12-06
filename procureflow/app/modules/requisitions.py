@@ -105,6 +105,7 @@ def create_requisition(payload: RequisitionCreate, request: Request, user: dict 
     req_id = f"pr-{uuid.uuid4().hex[:8]}"
     number = generate_document_number("PR", conn)
     now = datetime.now(timezone.utc).isoformat()
+    approval_required = payload.approval_required if user["role"] != "manager" else False
     
     with conn:
         conn.execute("""
@@ -114,7 +115,7 @@ def create_requisition(payload: RequisitionCreate, request: Request, user: dict 
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?)
         """, (
             req_id, number, payload.department_id, user["id"], payload.required_by,
-            payload.purpose, payload.priority, int(payload.approval_required), now, now
+            payload.purpose, payload.priority, int(approval_required), now, now
         ))
         
         for item in payload.lines:
