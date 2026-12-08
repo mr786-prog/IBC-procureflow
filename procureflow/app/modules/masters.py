@@ -7,7 +7,7 @@ from ..core.db import get_connection
 from ..core.security import get_current_user
 from ..core.permissions import require_manager, require_procure_access
 from ..core.audit import log_audit
-from ..core.zoho import get_zoho_item_sync_status, start_zoho_item_sync
+from ..core.zoho import get_zoho_item_sync_status, start_zoho_item_sync, start_zoho_vendor_sync, get_zoho_vendor_sync_status
 
 router = APIRouter(prefix="/api/v1", tags=["masters"])
 
@@ -55,6 +55,9 @@ class ItemCreate(BaseModel):
 def list_items(
     q: Optional[str] = Query(None, description="Search query"),
     active_only: bool = False,
+    page: Optional[int] = Query(None, ge=1),
+    page_size: int = Query(100, ge=1, le=500),
+    fast: bool = False,
     user: dict = Depends(get_current_user)
 ):
     conn = get_connection()
@@ -66,15 +69,35 @@ def list_items(
     if active_only:
         query += " AND active = 1"
     if q:
-        query += " AND (name LIKE ? OR sku LIKE ? OR part_number LIKE ?)"
-        term = f"%{q.strip()}%"
+        if fast:
+            query += " AND (LOWER(name) LIKE ? OR LOWER(sku) LIKE ? OR LOWER(part_number) LIKE ?)"
+            term = f"{q.strip().lower()}%"
+        else:
+            query += " AND (name LIKE ? OR sku LIKE ? OR part_number LIKE ?)"
+            term = f"%{q.strip()}%"
         params.extend([term, term, term])
         
     # Put successfully synced Zoho Books rows first so local demo/manual rows
     # cannot crowd the Zoho catalogue out of the dropdown response limit.
-    query += " ORDER BY CASE WHEN source = 'zoho_books' THEN 0 ELSE 1 END, name ASC LIMIT 500"
+    has_more = None
+    if page is not None:
+        if fast:
+            total = None
+            query += " ORDER BY name ASC LIMIT ? OFFSET ?"
+            params.extend([page_size + 1, (page - 1) * page_size])
+        else:
+            total = cursor.execute("SELECT COUNT(*) FROM items WHERE " + query.split(" WHERE ", 1)[1], params).fetchone()[0]
+            query += " ORDER BY CASE WHEN source = 'zoho_books' THEN 0 ELSE 1 END, name ASC"
+            query += " LIMIT ? OFFSET ?"
+            params.extend([page_size, (page - 1) * page_size])
+    else:
+        total = None
+        query += " ORDER BY CASE WHEN source = 'zoho_books' THEN 0 ELSE 1 END, name ASC LIMIT 500"
     cursor.execute(query, params)
     rows = cursor.fetchall()
+    if page is not None and fast:
+        has_more = len(rows) > page_size
+        rows = rows[:page_size]
     
     items = []
     is_manager = user["role"] == "manager"
@@ -86,7 +109,7 @@ def list_items(
             d["default_tax_percent"] = None
         items.append(d)
         
-    return items
+    return {"items": items, "total": total, "page": page or 1, "page_size": page_size, "has_more": has_more if fast else page * page_size < total} if page is not None else items
 
 @router.post("/items/sync-zoho")
 def sync_items_from_zoho(user: dict = Depends(get_current_user)):
@@ -97,6 +120,16 @@ def sync_items_from_zoho(user: dict = Depends(get_current_user)):
 def zoho_item_sync_status(job_id: str = Query(...), user: dict = Depends(get_current_user)):
     require_manager(user)
     return get_zoho_item_sync_status(job_id)
+
+@router.post("/vendors/sync-zoho")
+def sync_vendors_from_zoho(user: dict = Depends(get_current_user)):
+    require_manager(user)
+    return start_zoho_vendor_sync()
+
+@router.get("/vendors/sync-zoho/status")
+def zoho_vendor_sync_status(job_id: str = Query(...), user: dict = Depends(get_current_user)):
+    require_manager(user)
+    return get_zoho_vendor_sync_status(job_id)
 
 @router.post("/items")
 def create_item(payload: ItemCreate, request: Request, user: dict = Depends(get_current_user)):

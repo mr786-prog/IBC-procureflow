@@ -1,4 +1,4 @@
-import { apiRequest, fetchCurrentUser, showToast } from "/static/shared/js/api.js?v=render-fast-20261201";
+﻿import { apiRequest, fetchCurrentUser, showToast } from "/static/shared/js/api.js?v=render-fast-20261201";
 import { formatDate, formatDateTime, formatCurrency, renderStatusBadge } from "/static/shared/js/format.js";
 
 function exportButtons(entity) {
@@ -151,7 +151,7 @@ window.employeeConvertEnquiryToPO = async function(enquiryId, number) {
 window.openEmployeeEnquiryModal = async function(sourcePRId = "") {
   const [prs, vendors] = await Promise.all([apiRequest("/api/v1/requisitions"), apiRequest("/api/v1/vendors")]);
   const openPRs=prs.filter(p=>['approved','in_progress'].includes(p.status));
-  openModal("Create Enquiry", `<form id="emp-enq-form"><div class="form-group"><label class="form-label">Approved Requisition (optional)</label><select id="emp-enq-pr" class="form-select"><option value="">Create a manual enquiry</option>${openPRs.map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.number)} — ${escapeHtml(p.purpose)}</option>`).join("")}</select></div>
+  openModal("Create Enquiry", `<form id="emp-enq-form"><div class="form-group"><label class="form-label">Approved Requisition (optional)</label><select id="emp-enq-pr" class="form-select"><option value="">Create a manual enquiry</option>${openPRs.map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.number)} - ${escapeHtml(p.purpose)}</option>`).join("")}</select></div>
     <div class="form-group"><label class="form-label">Subject *</label><input id="emp-enq-subject" class="form-input" required placeholder="Request for quotation"></div>
     <div class="form-grid-3"><div class="form-group"><label class="form-label">Manual item name</label><input id="emp-enq-item" class="form-input" placeholder="Required only without a PR"></div><div class="form-group"><label class="form-label">Quantity</label><input id="emp-enq-qty" type="number" min="0.01" step="0.01" class="form-input" value="1"></div><div class="form-group"><label class="form-label">Unit</label><input id="emp-enq-unit" class="form-input" value="Nos"></div></div>
     <div class="form-group"><label class="form-label">Invite Vendors *</label><div style="max-height:180px;overflow:auto">${vendors.map(v => `<label style="display:block;margin:6px 0"><input type="checkbox" name="emp-enq-vendor" value="${escapeHtml(v.id)}"> ${escapeHtml(v.name)}</label>`).join("")}</div></div>
@@ -192,7 +192,7 @@ window.submitEmployeePO = async id => { try {await apiRequest(`/api/v1/purchase-
 
 async function renderEmployeeGRNs(container) {
   const [grns,lrs]=await Promise.all([apiRequest("/api/v1/grns"),apiRequest("/api/v1/lrs")]);
-  container.innerHTML=`<div class="page-header"><button class="btn btn-secondary" onclick="navigateTo('lrs')">Manage LRs & payments</button><button class="btn btn-primary" onclick="openEmployeeGRNModal()">+ Post GRN</button></div><div class="card"><div class="table-responsive"><table class="table"><thead><tr><th>GRN</th><th>PO</th><th>Vendor</th><th>Date</th><th>Status</th><th>Transport LRs</th></tr></thead><tbody>${grns.map(g=>{const attached=lrs.filter(lr=>lr.purchase_order_id===g.purchase_order_id);return `<tr><td>${escapeHtml(g.number)}</td><td>${escapeHtml(g.po_number)}</td><td>${escapeHtml(g.vendor_name)}</td><td>${formatDate(g.received_date)}</td><td>${renderStatusBadge(g.status)}</td><td>${attached.map(lr=>`<div><strong>${escapeHtml(lr.number)}</strong>${lr.document_filename?` · <a href="/api/v1/lrs/${lr.id}/document">Document</a>`:''}</div>`).join('')||'<span style="color:#64748b;">None attached</span>'}<br><button class="btn btn-secondary btn-sm" onclick="openEmployeeLRModal('${g.purchase_order_id}')">+ Attach LR</button></td></tr>`}).join("")||'<tr><td colspan="6">No goods receipts yet.</td></tr>'}</tbody></table></div></div>`;
+  container.innerHTML=`<div class="page-header"><button class="btn btn-secondary" onclick="navigateTo('lrs')">Manage LRs & payments</button><button class="btn btn-primary" onclick="openEmployeeGRNModal()">+ Post GRN</button></div><div class="card"><div class="table-responsive"><table class="table"><thead><tr><th>GRN</th><th>PO</th><th>Vendor</th><th>Date</th><th>Status</th><th>Transport LRs</th></tr></thead><tbody>${grns.map(g=>{const attached=lrs.filter(lr=>lr.purchase_order_id===g.purchase_order_id);return `<tr><td>${escapeHtml(g.number)}</td><td>${escapeHtml(g.po_number)}</td><td>${escapeHtml(g.vendor_name)}</td><td>${formatDate(g.received_date)}</td><td>${renderStatusBadge(g.status)}</td><td>${attached.map(lr=>`<div><strong>${escapeHtml(lr.number)}</strong>${lr.document_filename?` ,  <a href="/api/v1/lrs/${lr.id}/document">Document</a>`:''}</div>`).join('')||'<span style="color:#64748b;">None attached</span>'}<br><button class="btn btn-secondary btn-sm" onclick="openEmployeeLRModal('${g.purchase_order_id}')">+ Attach LR</button></td></tr>`}).join("")||'<tr><td colspan="6">No goods receipts yet.</td></tr>'}</tbody></table></div></div>`;
 }
 
 async function renderEmployeeLRs(container) {
@@ -200,14 +200,14 @@ async function renderEmployeeLRs(container) {
   window.employeeLRPOs=pos.filter(p=>['approved','sent','part_received','received','closed'].includes(p.status));
   container.innerHTML=`<div class="page-header"><p style="color:#64748b;">Attach the transport receipt after pickup. Track follow-up contacts and transport payments here.</p><button class="btn btn-primary" onclick="openEmployeeLRModal()">+ Attach LR to PO</button></div>
     <div class="card"><div class="table-responsive"><table class="table"><thead><tr><th>LR / Date</th><th>PO</th><th>Vendor</th><th>Transporter / Contact</th><th>Payment</th><th>Document / Action</th></tr></thead><tbody>
-    ${lrs.map(lr=>`<tr><td><strong>${escapeHtml(lr.number)}</strong><br>${formatDate(lr.lr_date)}</td><td>${escapeHtml(lr.po_number)}</td><td>${escapeHtml(lr.vendor_name)}</td><td>${escapeHtml(lr.transporter_name||'—')}<br>${escapeHtml(lr.transporter_contact||'—')}</td><td>${escapeHtml(lr.payment_status)} · ${formatCurrency(lr.payment_amount||0)}${lr.payment_date?`<br>${formatDate(lr.payment_date)}`:''}</td><td>${lr.document_filename?`<a href="/api/v1/lrs/${lr.id}/document" class="btn btn-secondary btn-sm">View LR</a>`:''}<button class="btn btn-secondary btn-sm" onclick="editEmployeeLR('${lr.id}',${jsArg(lr.payment_status)},${Number(lr.payment_amount||0)},${jsArg(lr.payment_date||'')},${jsArg(lr.payment_reference||'')},${jsArg(lr.transporter_name||'')},${jsArg(lr.transporter_contact||'')})">Update</button></td></tr>`).join('')||'<tr><td colspan="6" style="text-align:center;color:#64748b;">No LRs attached to POs yet.</td></tr>'}
+    ${lrs.map(lr=>`<tr><td><strong>${escapeHtml(lr.number)}</strong><br>${formatDate(lr.lr_date)}</td><td>${escapeHtml(lr.po_number)}</td><td>${escapeHtml(lr.vendor_name)}</td><td>${escapeHtml(lr.transporter_name||'-')}<br>${escapeHtml(lr.transporter_contact||'-')}</td><td>${escapeHtml(lr.payment_status)} ,  ${formatCurrency(lr.payment_amount||0)}${lr.payment_date?`<br>${formatDate(lr.payment_date)}`:''}</td><td>${lr.document_filename?`<a href="/api/v1/lrs/${lr.id}/document" class="btn btn-secondary btn-sm">View LR</a>`:''}<button class="btn btn-secondary btn-sm" onclick="editEmployeeLR('${lr.id}',${jsArg(lr.payment_status)},${Number(lr.payment_amount||0)},${jsArg(lr.payment_date||'')},${jsArg(lr.payment_reference||'')},${jsArg(lr.transporter_name||'')},${jsArg(lr.transporter_contact||'')})">Update</button></td></tr>`).join('')||'<tr><td colspan="6" style="text-align:center;color:#64748b;">No LRs attached to POs yet.</td></tr>'}
     </tbody></table></div></div>`;
 }
 
 window.openEmployeeLRModal=function(poId='') {
   const pos=window.employeeLRPOs||[];
   if(!pos.length){showToast('No authorized POs are available for LR attachment.','info');return;}
-  openModal('Attach Transport LR',`<form id="employee-lr-form"><div class="form-group"><label class="form-label">Purchase Order *</label><select id="elr-po" class="form-select" required><option value="">Select PO</option>${pos.map(p=>`<option value="${escapeHtml(p.id)}">${escapeHtml(p.number)} — ${escapeHtml(p.vendor_name)}</option>`).join('')}</select></div>
+  openModal('Attach Transport LR',`<form id="employee-lr-form"><div class="form-group"><label class="form-label">Purchase Order *</label><select id="elr-po" class="form-select" required><option value="">Select PO</option>${pos.map(p=>`<option value="${escapeHtml(p.id)}">${escapeHtml(p.number)} - ${escapeHtml(p.vendor_name)}</option>`).join('')}</select></div>
     <div class="form-grid-2"><div class="form-group"><label class="form-label">LR Number *</label><input id="elr-number" class="form-input" required maxlength="80"></div><div class="form-group"><label class="form-label">LR Date</label><input id="elr-date" type="date" class="form-input"></div></div>
     <div class="form-grid-2"><div class="form-group"><label class="form-label">Transporter</label><input id="elr-transporter" class="form-input"></div><div class="form-group"><label class="form-label">Transporter Phone / Email</label><input id="elr-contact" class="form-input"></div></div>
     <div class="form-group"><label class="form-label">Transport Document (PDF/JPG/PNG, max 10 MB)</label><input id="elr-file" type="file" class="form-input" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"></div>
@@ -223,7 +223,7 @@ window.editEmployeeLR=function(id,paymentStatus,amount,date,reference,transporte
 };
 window.openEmployeeGRNModal=async function(){
   const pos=await apiRequest("/api/v1/purchase-orders");const eligible=pos.filter(p=>["approved","sent","part_received"].includes(p.status));
-  openModal("Post Goods Receipt",`<form id="emp-grn-form"><div class="form-group"><label class="form-label">Purchase Order *</label><select id="emp-grn-po" class="form-select" required onchange="loadEmployeeGRNLines(this.value)"><option value="">Select PO</option>${eligible.map(p=>`<option value="${escapeHtml(p.id)}">${escapeHtml(p.number)} — ${escapeHtml(p.vendor_name)}</option>`).join("")}</select></div><div class="form-group"><label class="form-label">Received Date *</label><input id="emp-grn-date" type="date" class="form-input" required value="${new Date().toISOString().slice(0,10)}"></div><div id="emp-grn-lines" class="form-group">Select a PO to enter received quantities.</div><div style="display:flex;justify-content:flex-end;gap:8px"><button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button><button class="btn btn-primary">Post GRN</button></div></form>`);
+  openModal("Post Goods Receipt",`<form id="emp-grn-form"><div class="form-group"><label class="form-label">Purchase Order *</label><select id="emp-grn-po" class="form-select" required onchange="loadEmployeeGRNLines(this.value)"><option value="">Select PO</option>${eligible.map(p=>`<option value="${escapeHtml(p.id)}">${escapeHtml(p.number)} - ${escapeHtml(p.vendor_name)}</option>`).join("")}</select></div><div class="form-group"><label class="form-label">Received Date *</label><input id="emp-grn-date" type="date" class="form-input" required value="${new Date().toISOString().slice(0,10)}"></div><div id="emp-grn-lines" class="form-group">Select a PO to enter received quantities.</div><div style="display:flex;justify-content:flex-end;gap:8px"><button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button><button class="btn btn-primary">Post GRN</button></div></form>`);
   document.getElementById("emp-grn-form").addEventListener("submit",async e=>{e.preventDefault();try{const purchase_order_id=document.getElementById("emp-grn-po").value;const lines=[...document.querySelectorAll(".emp-grn-line")].map(row=>{const received_qty=Number(row.querySelector("input").value)||0;return {po_line_id:row.dataset.lineId,received_qty,accepted_qty:received_qty,rejected_qty:0};}).filter(line=>line.received_qty>0);if(!lines.length)return showToast("Enter at least one received quantity.","error");const res=await apiRequest("/api/v1/grns",{method:"POST",body:JSON.stringify({purchase_order_id,received_date:document.getElementById("emp-grn-date").value,lines})});showToast(`GRN ${res.number} posted.`,"success");closeModal();renderCurrentPage();}catch(_){}});
 };
 window.loadEmployeeGRNLines=async function(poId){if(!poId)return;const po=await apiRequest(`/api/v1/purchase-orders/${poId}`);document.getElementById("emp-grn-lines").innerHTML=po.lines.map(line=>`<label class="emp-grn-line" data-line-id="${escapeHtml(line.id)}" style="display:grid;grid-template-columns:2fr 1fr 1fr;gap:8px;align-items:center;margin:8px 0"><span>${escapeHtml(line.item_name_snapshot)} (ordered ${line.quantity} ${escapeHtml(line.unit)}, received ${line.received_qty})</span><span>Received qty</span><input type="number" min="0" max="${line.quantity-line.received_qty}" step="0.01" value="0" class="form-input"></label>`).join("");};
@@ -303,11 +303,8 @@ async function renderDashboard(container) {
 
 // 2. NEW REQUISITION FORM
 async function renderNewRequisition(container) {
-  const [depts, items] = await Promise.all([
-    apiRequest("/api/v1/departments"),
-    apiRequest("/api/v1/items")
-  ]);
-  window.employeeCatalogItems = items;
+  const depts = await apiRequest("/api/v1/departments");
+  window.employeeCatalogItems = [];
 
   container.innerHTML = `
     <div class="card">
@@ -380,14 +377,12 @@ window.addEmpPRLineRow = function() {
   div.innerHTML = `
     <div>
       <label class="form-label" style="font-size:10px;">Catalogue Item</label>
-      <input type="search" class="form-input emp-pr-catalogue-input" list="${rowId}-catalogue" placeholder="Choose or type an item name..." oninput="searchEmpPRCatalogue(this, '${rowId}')" autocomplete="off">
-      <datalist id="${rowId}-catalogue">
-        ${(window.employeeCatalogItems || []).map(i => `<option value="${escapeHtml(i.name)} (SKU: ${escapeHtml(i.sku)})"></option>`).join("")}
-      </datalist>
-      <select class="form-select emp-pr-item" style="display:none;" onchange="onEmpPRItemSelect(this, '${rowId}')">
-        <option value="">-- Choose Item from Catalogue --</option>
-        ${(window.employeeCatalogItems || []).map(i => `<option value="${escapeHtml(i.id)}" data-name="${escapeHtml(i.name)}" data-part="${escapeHtml(i.part_number||'')}" data-unit="${escapeHtml(i.unit)}">${escapeHtml(i.name)} (SKU: ${escapeHtml(i.sku)})</option>`).join("")}
-      </select>
+      <div style="position:relative;">
+        <input type="search" class="form-input emp-pr-catalogue-input" style="padding-right:36px;" placeholder="Select an item..." onfocus="openEmpPRCatalogue(this, '${rowId}')" oninput="searchEmpPRCatalogue(this, '${rowId}')" autocomplete="off">
+        <button type="button" aria-label="Show item list" onclick="toggleEmpPRCatalogue('${rowId}')" style="position:absolute;right:3px;top:3px;height:30px;width:30px;border:0;background:transparent;cursor:pointer;font-size:16px;color:#475569;">&#9662;</button>
+        <div class="emp-pr-catalogue-menu" hidden style="position:absolute;z-index:20;top:100%;left:0;right:0;max-height:240px;overflow:auto;background:#fff;border:1px solid #cbd5e1;border-radius:6px;box-shadow:0 8px 20px #0002;"></div>
+      </div>
+      <input type="hidden" class="emp-pr-item" value="">
       <input type="text" class="form-input emp-pr-name" style="margin-top:4px;" placeholder="Item name" required>
       <input type="hidden" class="emp-pr-part" value="">
     </div>
@@ -404,7 +399,7 @@ window.addEmpPRLineRow = function() {
       <input type="text" class="form-input emp-pr-notes" placeholder="e.g. Zinc coated">
     </div>
     <div>
-      <button type="button" class="btn btn-danger btn-sm" onclick="document.getElementById('${rowId}').remove()">×</button>
+      <button type="button" class="btn btn-danger btn-sm" onclick="document.getElementById('${rowId}').remove()">Remove</button>
     </div>
   `;
   container.appendChild(div);
@@ -419,7 +414,7 @@ window.addCustomEmpPRLineRow = function() {
 
   div.innerHTML = `
     <div>
-      <label class="form-label" style="font-size:10px; color:var(--color-primary);">✨ Custom Non-Catalogue Item</label>
+      <label class="form-label" style="font-size:10px; color:var(--color-primary);">Custom Non-Catalogue Item</label>
       <input type="text" class="form-input emp-pr-name" placeholder="Describe item or special tool needed" required>
       <input type="hidden" class="emp-pr-item" value="">
       <input type="hidden" class="emp-pr-part" value="">
@@ -437,7 +432,7 @@ window.addCustomEmpPRLineRow = function() {
       <input type="text" class="form-input emp-pr-notes" placeholder="Brand, dimensions, grade">
     </div>
     <div>
-      <button type="button" class="btn btn-danger btn-sm" onclick="document.getElementById('${rowId}').remove()">×</button>
+      <button type="button" class="btn btn-danger btn-sm" onclick="document.getElementById('${rowId}').remove()">Remove</button>
     </div>
   `;
   container.appendChild(div);
@@ -453,13 +448,65 @@ window.onEmpPRItemSelect = function(selectEl, rowId) {
   }
 };
 
+window.openEmpPRCatalogue = function(input, rowId) {
+  const row = document.getElementById(rowId);
+  const menu = row?.querySelector(".emp-pr-catalogue-menu");
+  if (!menu) return;
+  menu.hidden = false;
+  if (row._catalogueQuery !== input.value.trim()) loadEmpPRCatalogue(row, input.value.trim(), true);
+};
+
+window.toggleEmpPRCatalogue = function(rowId) {
+  const row = document.getElementById(rowId);
+  const input = row?.querySelector(".emp-pr-catalogue-input");
+  const menu = row?.querySelector(".emp-pr-catalogue-menu");
+  if (!row || !input || !menu) return;
+  if (menu.hidden) { input.focus(); menu.hidden = false; openEmpPRCatalogue(input, rowId); } else menu.hidden = true;
+};
+
+async function loadEmpPRCatalogue(row, query, reset) {
+  if (reset) { row._catalogueQuery = query; row._cataloguePage = 0; row._catalogueMatches = []; row._catalogueRequestId = (row._catalogueRequestId || 0) + 1; }
+  if (!reset && row._catalogueLoading) return;
+  const requestId = row._catalogueRequestId;
+  const menu = row.querySelector(".emp-pr-catalogue-menu");
+  row._catalogueLoading = true;
+  if (reset) menu.innerHTML = '<div style="padding:10px;color:#64748b;font-size:12px;">Loading items...</div>';
+  try {
+    const page = row._cataloguePage + 1;
+    const params = new URLSearchParams({page:String(page),page_size:"50",active_only:"true",fast:"true"});
+    if (query) params.set("q", query);
+    const result = await apiRequest(`/api/v1/items?${params}`);
+    if (requestId !== row._catalogueRequestId) return;
+    row._cataloguePage = page; row._catalogueHasMore = result.has_more; row._catalogueMatches.push(...result.items);
+    menu.innerHTML = row._catalogueMatches.map((item,index) => `<button type="button" data-item-index="${index}" style="display:block;width:100%;text-align:left;padding:9px 10px;border:0;border-bottom:1px solid #f1f5f9;background:#fff;cursor:pointer;"><strong>${escapeHtml(item.name)}</strong><span style="color:#64748b;"> (${escapeHtml(item.sku)})</span></button>`).join("") || '<div style="padding:10px;color:#64748b;font-size:12px;">No matching items.</div>';
+    if (row._catalogueHasMore) menu.insertAdjacentHTML("beforeend", '<div style="padding:8px;text-align:center;color:#64748b;font-size:12px;">Scroll for more items</div>');
+    menu.querySelectorAll("[data-item-index]").forEach(button => button.addEventListener("mousedown", event => { event.preventDefault(); selectEmpPRCatalogueItem(row.id, Number(button.dataset.itemIndex)); }));
+    menu.onscroll = () => { if (!row._catalogueLoading && row._catalogueHasMore && menu.scrollTop + menu.clientHeight >= menu.scrollHeight - 40) loadEmpPRCatalogue(row,row._catalogueQuery,false); };
+  } catch (_) { if (requestId === row._catalogueRequestId && reset) menu.innerHTML = '<div style="padding:10px;color:#b91c1c;font-size:12px;">Could not load catalogue items.</div>'; }
+  finally { if (requestId === row._catalogueRequestId) row._catalogueLoading = false; }
+}
+
+window.selectEmpPRCatalogueItem = function(rowId, index) {
+  const row = document.getElementById(rowId);
+  const item = row?._catalogueMatches?.[index];
+  if (!item) return;
+  row.querySelector(".emp-pr-catalogue-input").value = `${item.name} (SKU: ${item.sku})`;
+  row.querySelector(".emp-pr-item").value = item.id;
+  row.querySelector(".emp-pr-name").value = item.name;
+  row.querySelector(".emp-pr-part").value = item.part_number || "";
+  row.querySelector(".emp-pr-unit").value = item.unit || "Nos";
+  row.querySelector(".emp-pr-catalogue-menu").hidden = true;
+};
+
 window.searchEmpPRCatalogue = function(input, rowId) {
   const row = document.getElementById(rowId);
-  const select = row?.querySelector(".emp-pr-item");
-  if (!select) return;
-  const match = Array.from(select.options).find(option => option.value && option.textContent === input.value);
-  select.value = match ? match.value : "";
-  if (match) onEmpPRItemSelect(select, rowId);
+  if (!row) return;
+  row.querySelector(".emp-pr-item").value = "";
+  const query = input.value.trim();
+  const menu = row.querySelector(".emp-pr-catalogue-menu");
+  menu.hidden = false;
+  clearTimeout(row._catalogueTimer);
+  row._catalogueTimer = setTimeout(() => loadEmpPRCatalogue(row, query, true), 90);
 };
 
 window.savePR = async function(submitImmediately) {
@@ -543,7 +590,7 @@ async function renderMyRequisitions(container) {
                 <td>${r.line_count} item(s)</td>
                 <td>
                   <button class="btn btn-secondary btn-sm" onclick="viewMyPRDetail(${jsArg(r.id)})">View</button>
-                  ${currentUser.can_procure && ['approved','in_progress'].includes(r.status) ? `<button class="btn btn-primary btn-sm" onclick="openEmployeeEnquiryModal(${jsArg(r.id)})">→ Create Enquiry</button>` : ''}
+                  ${currentUser.can_procure && ['approved','in_progress'].includes(r.status) ? `<button class="btn btn-primary btn-sm" onclick="openEmployeeEnquiryModal(${jsArg(r.id)})">Create Enquiry</button>` : ''}
                   ${r.status === 'draft' ? `<button class="btn btn-primary btn-sm" onclick="submitDraftPR(${jsArg(r.id)})">Submit</button>` : ''}
                   ${['draft', 'submitted'].includes(r.status) ? `<button class="btn btn-danger btn-sm" onclick="cancelMyPR(${jsArg(r.id)})">Cancel</button>` : ''}
                 </td>
@@ -605,7 +652,7 @@ window.viewMyPRDetail = async function(prId) {
           ${pr.lines.map(l => `
             <tr>
               <td><strong>${escapeHtml(l.item_name_snapshot)}</strong></td>
-              <td>${l.part_number || '—'}</td>
+              <td>${l.part_number || '-'}</td>
               <td>${l.quantity}</td>
               <td>${escapeHtml(l.unit)}</td>
               <td>${renderStatusBadge(l.procure_status)}</td>
@@ -619,7 +666,9 @@ window.viewMyPRDetail = async function(prId) {
 
 // 4. ITEM CATALOGUE
 async function renderCatalogue(container) {
-  const items = await apiRequest("/api/v1/items");
+  window.employeeCataloguePage = 1;
+  window.employeeCatalogueQuery = "";
+  const data = await apiRequest("/api/v1/items?page=1&page_size=100");
 
   container.innerHTML = `
     <div class="page-header">
@@ -640,28 +689,40 @@ async function renderCatalogue(container) {
             </tr>
           </thead>
           <tbody>
-            ${items.map(i => `
+            ${data.items.map(i => `
               <tr>
                 <td><code>${escapeHtml(i.sku)}</code></td>
                 <td>${i.source === 'zoho_books' ? 'Zoho Books' : 'Local'}</td>
                 <td><strong>${escapeHtml(i.name)}</strong></td>
-                <td>${i.part_number || '—'}</td>
-                <td style="color:#64748b;">${escapeHtml(i.description || '—')}</td>
+                <td>${i.part_number || '-'}</td>
+                <td style="color:#64748b;">${escapeHtml(i.description || '-')}</td>
                 <td>${escapeHtml(i.unit)}</td>
               </tr>
             `).join("")}
           </tbody>
         </table>
       </div>
+      <div id="emp-catalogue-pages" style="padding:12px;display:flex;justify-content:space-between;align-items:center;"><span>${data.total.toLocaleString()} items ,  page 1</span><div style="display:flex;gap:8px;"><button class="btn btn-secondary btn-sm" onclick="changeCataloguePage(-1)" disabled>Previous</button><button class="btn btn-secondary btn-sm" onclick="changeCataloguePage(1)" ${data.total<=data.page_size?'disabled':''}>Next</button></div></div>
     </div>
   `;
 }
 
 window.filterCatalogue = function(term) {
-  const lower = term.toLowerCase();
-  document.querySelectorAll("#emp-catalogue-table tbody tr").forEach(row => {
-    row.style.display = row.textContent.toLowerCase().includes(lower) ? "" : "none";
-  });
+  window.employeeCatalogueQuery = term || "";
+  window.employeeCataloguePage = 0;
+  window.changeCataloguePage(1);
+};
+
+window.changeCataloguePage = async function(delta) {
+  const page = Math.max(1, (window.employeeCataloguePage || 1) + delta);
+  const params = new URLSearchParams({page:String(page),page_size:"100"});
+  if (window.employeeCatalogueQuery) params.set("q",window.employeeCatalogueQuery);
+  const data = await apiRequest(`/api/v1/items?${params}`);
+  window.employeeCataloguePage = page;
+  const body = document.querySelector("#emp-catalogue-table tbody");
+  if (body) body.innerHTML = data.items.map(i => `<tr><td><code>${escapeHtml(i.sku)}</code></td><td>${i.source === 'zoho_books' ? 'Zoho Books' : 'Local'}</td><td><strong>${escapeHtml(i.name)}</strong></td><td>${escapeHtml(i.part_number || '-')}</td><td style="color:#64748b;">${escapeHtml(i.description || '-')}</td><td>${escapeHtml(i.unit)}</td></tr>`).join("");
+  const controls = document.getElementById("emp-catalogue-pages");
+  if (controls) controls.innerHTML = `<span>${data.total.toLocaleString()} items ,  page ${page}</span><div style="display:flex;gap:8px;"><button class="btn btn-secondary btn-sm" onclick="changeCataloguePage(-1)" ${page<=1?'disabled':''}>Previous</button><button class="btn btn-secondary btn-sm" onclick="changeCataloguePage(1)" ${page*data.page_size>=data.total?'disabled':''}>Next</button></div>`;
 };
 
 // 5. NOTIFICATIONS
@@ -701,7 +762,7 @@ async function renderProfile(container) {
   container.innerHTML = `
     <div style="display:grid; grid-template-columns:1fr 1fr; gap:20px; max-width:960px;">
       <div class="card">
-        <h3 style="margin-bottom:14px;">👤 My Profile Details</h3>
+        <h3 style="margin-bottom:14px;">My Profile Details</h3>
         <form id="emp-profile-form">
           <div class="form-group">
             <label class="form-label">Full Name</label>
@@ -719,8 +780,8 @@ async function renderProfile(container) {
             <label class="form-label">Department / Access</label>
             <div style="font-size:12px; color:#475569; padding:8px; background:#f8fafc; border-radius:6px; border:1px solid #e2e8f0;">
               <div>Department: <strong>${escapeHtml(currentUser.department_name || 'N/A')}</strong></div>
-              <div>Procurement Access: <strong>${currentUser.can_procure ? '✔ Enabled' : '✘ Off'}</strong></div>
-              <div>Receiving Access: <strong>${currentUser.can_receive ? '✔ Enabled' : '✘ Off'}</strong></div>
+              <div>Procurement Access: <strong>${currentUser.can_procure ? 'Enabled' : 'Off'}</strong></div>
+              <div>Receiving Access: <strong>${currentUser.can_receive ? 'Enabled' : 'Off'}</strong></div>
             </div>
           </div>
           <button type="submit" class="btn btn-primary">Save Profile Details</button>
@@ -728,11 +789,11 @@ async function renderProfile(container) {
       </div>
 
       <div class="card">
-        <h3 style="margin-bottom:14px;">🔒 Change Account Password</h3>
+        <h3 style="margin-bottom:14px;">Change Account Password</h3>
         <form id="emp-password-form">
           <div class="form-group">
             <label class="form-label">Current Password</label>
-            <input type="password" id="emp_current_password" class="form-input" placeholder="••••••••" autocomplete="current-password" required>
+            <input type="password" id="emp_current_password" class="form-input" placeholder="********" autocomplete="current-password" required>
             <button type="button" class="btn btn-secondary btn-sm" onclick="const p=document.getElementById('emp_current_password'); p.type=p.type==='password'?'text':'password'; this.textContent=p.type==='password'?'Show password':'Hide password';">Show password</button>
           </div>
           <div class="form-group">

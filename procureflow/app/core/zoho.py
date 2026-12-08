@@ -18,6 +18,8 @@ _ZOHO_SYNC_RUNNING = False
 _ZOHO_LAST_CHECK_AT = 0.0
 _ZOHO_JOB_STATUS_LOCK = threading.Lock()
 _ZOHO_JOB_STATUS: dict[str, Any] = {"state": "idle"}
+_ZOHO_VENDOR_JOB_LOCK = threading.Lock()
+_ZOHO_VENDOR_JOB_STATUS: dict[str, Any] = {"state": "idle"}
 _logger = logging.getLogger(__name__)
 
 
@@ -239,6 +241,77 @@ def start_zoho_item_sync() -> dict[str, Any]:
     threading.Thread(target=_run_zoho_item_sync, args=(job_id,), daemon=True).start()
     with _ZOHO_JOB_STATUS_LOCK:
         return dict(_ZOHO_JOB_STATUS)
+
+
+def get_zoho_vendor_sync_status(job_id: str) -> dict[str, Any]:
+    with _ZOHO_VENDOR_JOB_LOCK:
+        if _ZOHO_VENDOR_JOB_STATUS.get("job_id") != job_id:
+            raise HTTPException(status_code=404, detail="Zoho vendor sync job not found or expired.")
+        return dict(_ZOHO_VENDOR_JOB_STATUS)
+
+
+def start_zoho_vendor_sync() -> dict[str, Any]:
+    with _ZOHO_VENDOR_JOB_LOCK:
+        if _ZOHO_VENDOR_JOB_STATUS.get("state") == "running":
+            return dict(_ZOHO_VENDOR_JOB_STATUS)
+        job_id = uuid.uuid4().hex
+        _ZOHO_VENDOR_JOB_STATUS.clear()
+        _ZOHO_VENDOR_JOB_STATUS.update({"job_id": job_id, "state": "running", "processed": 0, "created": 0, "updated": 0})
+    threading.Thread(target=_run_zoho_vendor_sync, args=(job_id,), daemon=True).start()
+    with _ZOHO_VENDOR_JOB_LOCK:
+        return dict(_ZOHO_VENDOR_JOB_STATUS)
+
+
+def _run_zoho_vendor_sync(job_id: str) -> None:
+    try:
+        if not settings.zoho_enabled or not settings.ZOHO_ORGANIZATION_ID:
+            raise RuntimeError("Zoho credentials and organization ID are required.")
+        conn = get_connection()
+        created = updated = processed = page = 0
+        try:
+            token = _access_token(conn)
+            while True:
+                response = requests.get(f"{settings.ZOHO_API_BASE_URL}/contacts", headers={"Authorization": f"Zoho-oauthtoken {token}"}, params={"organization_id": settings.ZOHO_ORGANIZATION_ID, "page": page + 1, "per_page": 200, "contact_type": "vendor"}, timeout=30)
+                if response.status_code == 401 and _setting(conn, "zoho_refresh_token"):
+                    _save_setting(conn, "zoho_access_token", "")
+                    token = _access_token(conn)
+                    response = requests.get(f"{settings.ZOHO_API_BASE_URL}/contacts", headers={"Authorization": f"Zoho-oauthtoken {token}"}, params={"organization_id": settings.ZOHO_ORGANIZATION_ID, "page": page + 1, "per_page": 200, "contact_type": "vendor"}, timeout=30)
+                response.raise_for_status()
+                body = response.json()
+                if body.get("code", 0) not in (0, "0"):
+                    raise RuntimeError(body.get("message", "Zoho contact sync failed"))
+                contacts = body.get("contacts", [])
+                if not contacts:
+                    break
+                now = datetime.now(timezone.utc).isoformat()
+                for contact in contacts:
+                    if contact.get("contact_type") not in (None, "vendor"):
+                        continue
+                    cid = str(contact.get("contact_id") or "").strip()
+                    name = str(contact.get("contact_name") or contact.get("company_name") or "").strip()
+                    if not cid or not name:
+                        continue
+                    exists = conn.execute("SELECT id FROM vendors WHERE zoho_contact_id = ?", (cid,)).fetchone()
+                    values = (name, contact.get("contact_persons", [{}])[0].get("first_name") if contact.get("contact_persons") else None, contact.get("email"), contact.get("phone"), contact.get("mobile"), contact.get("gst_no"), contact.get("billing_address", {}).get("state_code"), ", ".join(filter(None, [contact.get("billing_address", {}).get("address"), contact.get("billing_address", {}).get("city"), contact.get("billing_address", {}).get("zip")])), contact.get("payment_terms_label"), 1 if contact.get("status", "active") == "active" else 0, now)
+                    if exists:
+                        conn.execute("UPDATE vendors SET name=?, contact_person=?, email=?, phone=?, whatsapp=?, gstin=?, state_code=?, address=?, default_payment_terms=?, active=?, source='zoho_books', updated_at=? WHERE zoho_contact_id=?", (*values, cid)); updated += 1
+                    else:
+                        conn.execute("INSERT INTO vendors (id, zoho_contact_id, name, contact_person, email, phone, whatsapp, gstin, state_code, address, default_payment_terms, active, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'zoho_books', ?, ?)", (f"ven-zoho-{cid}", cid, *values[:-1], now, now)); created += 1
+                    processed += 1
+                conn.commit(); page += 1
+                with _ZOHO_VENDOR_JOB_LOCK:
+                    if _ZOHO_VENDOR_JOB_STATUS.get("job_id") == job_id:
+                        _ZOHO_VENDOR_JOB_STATUS.update({"page": page, "processed": processed, "created": created, "updated": updated})
+                if len(contacts) < 200:
+                    break
+        finally:
+            conn.close()
+        result = {"state": "complete", "created": created, "updated": updated, "processed": processed}
+    except Exception as exc:
+        result = {"state": "failed", "error": str(exc)}
+    with _ZOHO_VENDOR_JOB_LOCK:
+        if _ZOHO_VENDOR_JOB_STATUS.get("job_id") == job_id:
+            _ZOHO_VENDOR_JOB_STATUS.update(result, finished_at=datetime.now(timezone.utc).isoformat())
 
 
 def _run_zoho_item_sync(job_id: str) -> None:

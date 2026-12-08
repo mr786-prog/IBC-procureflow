@@ -596,7 +596,7 @@ _ZOHO_AUTH_URL  = "https://accounts.zoho.in/oauth/v2/auth"
 _ZOHO_TOKEN_URL = "https://accounts.zoho.in/oauth/v2/token"
 
 # Scope required for Zoho Books item sync
-_ZOHO_SCOPES = "ZohoBooks.items.READ,ZohoBooks.settings.READ"
+_ZOHO_SCOPES = "ZohoBooks.items.READ,ZohoBooks.contacts.READ,ZohoBooks.settings.READ"
 
 
 def _require_zoho():

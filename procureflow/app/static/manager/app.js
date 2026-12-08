@@ -1,4 +1,4 @@
-import { apiRequest, fetchCurrentUser, showToast } from "/static/shared/js/api.js?v=render-fast-20261201";
+﻿import { apiRequest, fetchCurrentUser, showToast } from "/static/shared/js/api.js?v=render-fast-20261201";
 import { formatCurrency, formatDate, formatDateTime, renderStatusBadge } from "/static/shared/js/format.js";
 
 function exportButtons(entity) {
@@ -206,7 +206,7 @@ async function renderDashboard(container) {
         <h3 style="margin-bottom:12px;">Immediate Action Required</h3>
         ${(prs.length === 0 && pos.length === 0) ? `
           <div style="padding:20px; text-align:center; color:#64748b;">
-            All approval queues are clear! 🎉
+            All approval queues are clear!
           </div>
         ` : `
           <div class="table-responsive">
@@ -237,7 +237,7 @@ async function renderDashboard(container) {
                   <tr>
                     <td><span class="badge badge-pending_approval">PO</span></td>
                     <td><strong>${escapeHtml(po.number)}</strong></td>
-                    <td>${escapeHtml(po.vendor_name)} — ${formatCurrency(po.grand_total)}</td>
+                    <td>${escapeHtml(po.vendor_name)} - ${formatCurrency(po.grand_total)}</td>
                     <td>
                       ${po.created_by !== currentUser.id
                         ? `<button class="btn btn-primary btn-sm" onclick="approvePOModal(${jsArg(po.id)}, ${jsArg(po.number)})">Approve</button>`
@@ -257,7 +257,7 @@ async function renderDashboard(container) {
           ${summary.recent_activity.map(act => `
             <div style="border-bottom:1px solid #f1f5f9; padding-bottom:6px;">
               <div style="font-weight:600; color:#0f172a;">${escapeHtml(act.action)}</div>
-              <div style="color:#64748b;">By: ${escapeHtml(act.actor_email)} · ${formatDateTime(act.occurred_at)}</div>
+              <div style="color:#64748b;">By: ${escapeHtml(act.actor_email)} ,  ${formatDateTime(act.occurred_at)}</div>
             </div>
           `).join("")}
         </div>
@@ -395,7 +395,7 @@ async function renderRequisitions(container) {
                   <button class="btn btn-secondary btn-sm" onclick="viewPRDetail('${r.id}')">View</button>
                   ${r.status === 'draft' ? `<button class="btn btn-primary btn-sm" onclick="submitPRAction('${r.id}')">Submit</button>` : ''}
                   ${r.status === 'submitted' && r.requested_by !== currentUser.id ? `<button class="btn btn-primary btn-sm" onclick="approvePRModal(${jsArg(r.id)}, ${jsArg(r.number)})">Approve</button><button class="btn btn-danger btn-sm" onclick="rejectPRModal(${jsArg(r.id)}, ${jsArg(r.number)})">Reject</button>` : ''}
-                  ${['approved', 'in_progress'].includes(r.status) ? `<button class="btn btn-primary btn-sm" onclick="createEnquiryFromPRModal('${r.id}')">→ Create Enquiry</button>` : ''}
+                  ${['approved', 'in_progress'].includes(r.status) ? `<button class="btn btn-primary btn-sm" onclick="createEnquiryFromPRModal('${r.id}')">Create Enquiry</button>` : ''}
                 </td>
               </tr>
             `).join("")}
@@ -405,6 +405,20 @@ async function renderRequisitions(container) {
     </div>
   `;
 }
+
+window.managerItemsPage = 1;
+window.managerItemsQuery = "";
+window.changeItemsPage = async function(delta) {
+  const page = Math.max(1, (window.managerItemsPage || 1) + delta);
+  const query = new URLSearchParams({active_only:"false",page:String(page),page_size:"100"});
+  if (window.managerItemsQuery) query.set("q", window.managerItemsQuery);
+  const data = await apiRequest(`/api/v1/items?${query}`);
+  window.managerItemsPage = page;
+  const body = document.querySelector("#items-table tbody");
+  if (body) body.innerHTML = renderItemRows(data.items);
+  const controls = document.getElementById("items-page-controls");
+  if (controls) controls.innerHTML = `<span>${data.total.toLocaleString()} items, page ${page}</span><div style="display:flex;gap:8px;"><button class="btn btn-secondary btn-sm" onclick="changeItemsPage(-1)" ${page<=1?'disabled':''}>Previous</button><button class="btn btn-secondary btn-sm" onclick="changeItemsPage(1)" ${page*data.page_size>=data.total?'disabled':''}>Next</button></div>`;
+};
 
 // 4. ENQUIRIES (RFQ)
 async function renderEnquiries(container) {
@@ -436,7 +450,7 @@ async function renderEnquiries(container) {
                 <td><strong>${escapeHtml(e.number)}</strong></td>
                 <td>${escapeHtml(e.subject)}</td>
                 <td>${e.vendor_count} vendor(s)</td>
-                <td>${e.awarded_vendor_name ? `<strong>${escapeHtml(e.awarded_vendor_name)}</strong>` : '—'}</td>
+                <td>${e.awarded_vendor_name ? `<strong>${escapeHtml(e.awarded_vendor_name)}</strong>` : '-'}</td>
                 <td>${renderStatusBadge(e.status)}</td>
                 <td>${escapeHtml(e.creator_name)}</td>
                 <td style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -457,7 +471,7 @@ window.openCreateEnquiryModal = async function() {
   if (!vendors.length) { showToast("Add a vendor before creating an enquiry.", "error"); return; }
   const openPRs = prs.filter(p => ["approved", "in_progress"].includes(p.status));
   openModal("Create Enquiry", `<form id="mgr-enq-form">
-    <div class="form-group"><label class="form-label">Approved Requisition (optional)</label><select id="mgr-enq-pr" class="form-select"><option value="">Create a manual enquiry</option>${openPRs.map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.number)} — ${escapeHtml(p.purpose)}</option>`).join("")}</select></div>
+    <div class="form-group"><label class="form-label">Approved Requisition (optional)</label><select id="mgr-enq-pr" class="form-select"><option value="">Create a manual enquiry</option>${openPRs.map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.number)} - ${escapeHtml(p.purpose)}</option>`).join("")}</select></div>
     <div class="form-group"><label class="form-label">Subject *</label><input id="mgr-enq-subject" class="form-input" required placeholder="Request for quotation"></div>
     <div class="form-grid-3"><div class="form-group"><label class="form-label">Manual item name</label><input id="mgr-enq-item" class="form-input" placeholder="Required only without a PR"></div><div class="form-group"><label class="form-label">Quantity</label><input id="mgr-enq-qty" type="number" min="0.01" step="0.01" class="form-input" value="1"></div><div class="form-group"><label class="form-label">Unit</label><input id="mgr-enq-unit" class="form-input" value="Nos"></div></div>
     <div class="form-group"><label class="form-label">Invite Vendors *</label><div style="max-height:180px;overflow:auto">${vendors.map(v => `<label style="display:block;margin:6px 0"><input type="checkbox" name="mgr-enq-vendor" value="${escapeHtml(v.id)}"> ${escapeHtml(v.name)}</label>`).join("")}</div></div>
@@ -492,14 +506,14 @@ window.createEnquiryFromPRModal = async function(prId) {
   openModal(`Create Enquiry from ${pr.number}`, `<form id="pr-enquiry-form">
     <div class="form-group"><label class="form-label">Enquiry Subject *</label><input id="enq-subject" class="form-input" required value="RFQ for ${escapeHtml(pr.number)}"></div>
     <div class="form-group"><label class="form-label">Invite Vendors *</label><select id="enq-vendors" class="form-select" multiple required size="${Math.min(vendors.length,5)}">${vendors.map(v=>`<option value="${escapeHtml(v.id)}">${escapeHtml(v.name)}</option>`).join('')}</select><small>Use Ctrl/Cmd to select multiple vendors.</small></div>
-    <div style="margin:12px 0;"><strong>Requisition lines</strong><ul>${pr.lines.filter(l=>l.procure_status==='open').map(l=>`<li>${escapeHtml(l.item_name_snapshot)} — ${l.quantity} ${escapeHtml(l.unit)}</li>`).join('') || '<li>No open requisition lines remain.</li>'}</ul></div>
+    <div style="margin:12px 0;"><strong>Requisition lines</strong><ul>${pr.lines.filter(l=>l.procure_status==='open').map(l=>`<li>${escapeHtml(l.item_name_snapshot)} - ${l.quantity} ${escapeHtml(l.unit)}</li>`).join('') || '<li>No open requisition lines remain.</li>'}</ul></div>
     <div style="display:flex;justify-content:flex-end;gap:8px;"><button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button><button class="btn btn-primary">Create Enquiry</button></div></form>`);
   document.getElementById('pr-enquiry-form').addEventListener('submit', async e=>{e.preventDefault(); const vendor_ids=[...document.getElementById('enq-vendors').selectedOptions].map(o=>o.value); if(!vendor_ids.length){showToast('Select at least one vendor.','error');return;} try {const result=await apiRequest('/api/v1/enquiries',{method:'POST',body:JSON.stringify({subject:document.getElementById('enq-subject').value,requisition_id:prId,vendor_ids})});showToast(`Enquiry ${result.number} created.`, 'success');closeModal();currentPage='enquiries';document.querySelectorAll('.nav-item').forEach(i=>i.classList.toggle('active',i.dataset.page==='enquiries'));renderCurrentPage();}catch(err){}});
 };
 
 window.viewPRDetail = async function(prId) {
   const pr = await apiRequest(`/api/v1/requisitions/${prId}`);
-  openModal(`Requisition ${pr.number}`, `<p><strong>${escapeHtml(pr.purpose)}</strong> · ${escapeHtml(pr.department_name || '')}</p><p>Status: ${renderStatusBadge(pr.status)} · Required by ${formatDate(pr.required_by)}</p><div class="table-responsive"><table class="table"><thead><tr><th>Item</th><th>Quantity</th><th>Unit</th><th>Procurement</th></tr></thead><tbody>${pr.lines.map(line=>`<tr><td>${escapeHtml(line.item_name_snapshot)}</td><td>${line.quantity}</td><td>${escapeHtml(line.unit)}</td><td>${escapeHtml(line.procure_status)}</td></tr>`).join('')}</tbody></table></div>`);
+  openModal(`Requisition ${pr.number}`, `<p><strong>${escapeHtml(pr.purpose)}</strong> ,  ${escapeHtml(pr.department_name || '')}</p><p>Status: ${renderStatusBadge(pr.status)} ,  Required by ${formatDate(pr.required_by)}</p><div class="table-responsive"><table class="table"><thead><tr><th>Item</th><th>Quantity</th><th>Unit</th><th>Procurement</th></tr></thead><tbody>${pr.lines.map(line=>`<tr><td>${escapeHtml(line.item_name_snapshot)}</td><td>${line.quantity}</td><td>${escapeHtml(line.unit)}</td><td>${escapeHtml(line.procure_status)}</td></tr>`).join('')}</tbody></table></div>`);
 };
 
 window.convertEnquiryToPO = async function(enquiryId, number) {
@@ -510,7 +524,7 @@ window.convertEnquiryToPO = async function(enquiryId, number) {
 window.viewEnquiryDetail = async function(enquiryId) {
   const enq = await apiRequest(`/api/v1/enquiries/${enquiryId}`);
   const lineNames = Object.fromEntries(enq.lines.map(l=>[l.id,l.item_name_snapshot]));
-  openModal(`Enquiry ${enq.number}`, `<p><strong>${escapeHtml(enq.subject)}</strong> · ${renderStatusBadge(enq.status)}</p>
+  openModal(`Enquiry ${enq.number}`, `<p><strong>${escapeHtml(enq.subject)}</strong> ,  ${renderStatusBadge(enq.status)}</p>
     <div class="table-responsive"><table class="table"><thead><tr><th>Vendor</th><th>Quoted lines</th><th>Quote total</th><th>Action</th></tr></thead><tbody>
     ${enq.vendors.map(v=>{const total=v.quotes.reduce((sum,q)=>sum+(Number(q.quoted_rate||0)*Number(enq.lines.find(l=>l.id===q.enquiry_line_id)?.quantity||0)),0);return `<tr><td><strong>${escapeHtml(v.vendor_name)}</strong></td><td>${v.quotes.map(q=>`${escapeHtml(lineNames[q.enquiry_line_id]||'Item')}: ${formatCurrency(q.quoted_rate)}`).join('<br>')||'No quote recorded'}</td><td>${formatCurrency(total)}</td><td>${enq.status!=='converted'?`<button class="btn btn-primary btn-sm" onclick="awardEnquiryVendor('${enquiryId}', ${jsArg(v.vendor_id)})">Award</button>`:''}</td></tr>`}).join('')}
     </tbody></table></div>`);
@@ -554,11 +568,11 @@ async function renderPOs(container) {
                 <td>${formatDate(p.delivery_date)}</td>
                 <td>${formatCurrency(p.subtotal)}</td>
                 <td><strong>${formatCurrency(p.grand_total)}</strong></td>
-                <td>${lrs.filter(lr=>lr.purchase_order_id===p.id).map(lr=>`<div>${escapeHtml(lr.number)} · ${escapeHtml(lr.payment_status)}${lr.document_filename?` · <a href="/api/v1/lrs/${lr.id}/document">LR document</a>`:''}</div>`).join('')||'—'}</td>
+                <td>${lrs.filter(lr=>lr.purchase_order_id===p.id).map(lr=>`<div>${escapeHtml(lr.number)} ,  ${escapeHtml(lr.payment_status)}${lr.document_filename?` ,  <a href="/api/v1/lrs/${lr.id}/document">LR document</a>`:''}</div>`).join('')||'-'}</td>
                 <td>${renderStatusBadge(p.status)}</td>
                 <td style="display:flex;gap:6px;flex-wrap:wrap;">
                   <button class="btn btn-secondary btn-sm" onclick="viewPODetail('${p.id}')">View</button>
-                  <a href="/api/v1/purchase-orders/${p.id}/print" target="_blank" class="btn btn-secondary btn-sm">🖨️ Letterhead</a>
+                  <a href="/api/v1/purchase-orders/${p.id}/print" target="_blank" class="btn btn-secondary btn-sm">Letterhead</a>
                   ${p.status === 'draft' ? `<button class="btn btn-primary btn-sm" onclick="submitPOAction('${p.id}')">Submit</button>` : ''}
                   ${p.status === 'pending_approval' && p.created_by !== currentUser.id ? `<button class="btn btn-primary btn-sm" onclick="approvePOModal(${jsArg(p.id)}, ${jsArg(p.number)})">Approve</button>` : ''}
                   ${p.status === 'approved' ? `<button class="btn btn-primary btn-sm" onclick="markSentPOAction('${p.id}')">Mark Sent</button>` : ''}
@@ -605,8 +619,8 @@ async function renderGRNs(container) {
                 <td>${escapeHtml(g.po_number)}</td>
                 <td>${escapeHtml(g.vendor_name)}</td>
                 <td>${formatDate(g.received_date)}</td>
-                <td>${escapeHtml(g.transporter || '—')} / ${escapeHtml(g.lr_number || '—')}</td>
-                <td>${lrs.filter(lr=>lr.purchase_order_id===g.purchase_order_id).map(lr=>`<div><strong>${escapeHtml(lr.number)}</strong> · ${escapeHtml(lr.transporter_name||'Transporter pending')}${lr.document_filename?` · <a href="/api/v1/lrs/${lr.id}/document">Document</a>`:''}</div>`).join('') || '<span style="color:#64748b;">No LR attached</span>'}</td>
+                <td>${escapeHtml(g.transporter || '-')} / ${escapeHtml(g.lr_number || '-')}</td>
+                <td>${lrs.filter(lr=>lr.purchase_order_id===g.purchase_order_id).map(lr=>`<div><strong>${escapeHtml(lr.number)}</strong> ,  ${escapeHtml(lr.transporter_name||'Transporter pending')}${lr.document_filename?` ,  <a href="/api/v1/lrs/${lr.id}/document">Document</a>`:''}</div>`).join('') || '<span style="color:#64748b;">No LR attached</span>'}</td>
                 <td>${escapeHtml(g.receiver_name)}</td>
                 <td>${renderStatusBadge(g.status)}</td>
                 <td>
@@ -638,12 +652,14 @@ function renderItemRows(items) {
 }
 
 async function renderItems(container) {
-  const items = await apiRequest("/api/v1/items?active_only=false");
+  const items = await apiRequest("/api/v1/items?active_only=false&page=1&page_size=100");
+  window.managerItemsPage = 1;
+  window.managerItemsQuery = "";
 
   container.innerHTML = `
     <div class="page-header">
       <div style="display:flex;align-items:center;gap:8px;"><input type="text" id="items-search" class="form-input" style="max-width:300px;" placeholder="Search SKU, name, part #..." oninput="searchItems(this.value)">${exportButtons('items')}</div>
-      <div style="display:flex;gap:8px;"><button class="btn btn-secondary" onclick="syncItemsFromZoho(this)">↻ Sync from Zoho</button><button class="btn btn-primary" onclick="openAddItemModal()">+ Add New Item</button></div>
+      <div style="display:flex;gap:8px;"><button class="btn btn-secondary" onclick="syncItemsFromZoho(this)">Sync from Zoho </button><button class="btn btn-primary" onclick="openAddItemModal()">+ Add New Item</button></div>
     </div>
 
     <div class="card">
@@ -662,12 +678,12 @@ async function renderItems(container) {
             </tr>
           </thead>
           <tbody>
-            ${items.map(it => `
+            ${items.items.map(it => `
               <tr>
                 <td><code>${escapeHtml(it.sku)}</code></td>
                 <td><span class="badge ${it.source === 'zoho_books' ? 'badge-approved' : 'badge-draft'}">${it.source === 'zoho_books' ? 'Zoho Books' : 'Local'}</span></td>
                 <td><strong>${escapeHtml(it.name)}</strong><br><small style="color:#64748b;">${escapeHtml(it.description || '')}</small></td>
-                <td>${escapeHtml(it.part_number || '—')}</td>
+                <td>${escapeHtml(it.part_number || '-')}</td>
                 <td>${escapeHtml(it.hsn_code || '7318')}</td>
                 <td>${escapeHtml(it.unit)}</td>
                 <td>${formatCurrency(it.default_rate)}</td>
@@ -677,6 +693,7 @@ async function renderItems(container) {
           </tbody>
         </table>
       </div>
+      <div id="items-page-controls" style="padding:12px;display:flex;justify-content:space-between;align-items:center;"><span>${items.total.toLocaleString()} items, page 1</span><div style="display:flex;gap:8px;"><button class="btn btn-secondary btn-sm" onclick="changeItemsPage(-1)" disabled>Previous</button><button class="btn btn-secondary btn-sm" onclick="changeItemsPage(1)" ${items.total <= items.page_size ? 'disabled' : ''}>Next</button></div></div>
     </div>
   `;
 }
@@ -685,7 +702,7 @@ window.syncItemsFromZoho = async function(button) {
   const originalText = button?.textContent;
   if (button) {
     button.disabled = true;
-    button.textContent = "Syncing from Zoho Books…";
+    button.textContent = "Syncing from Zoho Books...";
   }
   try {
     const job = await apiRequest("/api/v1/items/sync-zoho", { method: "POST" });
@@ -726,6 +743,23 @@ window.syncItemsFromZoho = async function(button) {
   }
 };
 
+window.syncVendorsFromZoho = async function(button) {
+  const original = button.textContent;
+  button.disabled = true;
+  try {
+    const job = await apiRequest("/api/v1/vendors/sync-zoho", {method:"POST"});
+    let status;
+    do {
+      status = await apiRequest(`/api/v1/vendors/sync-zoho/status?job_id=${encodeURIComponent(job.job_id)}`);
+      if (status.state === "running") { button.textContent = `Syncing vendors: ${status.processed || 0} processed`; await new Promise(r => setTimeout(r, 1000)); }
+    } while (status.state === "running");
+    if (status.state === "failed") throw new Error(status.error || "Zoho vendor sync failed");
+    showToast(`Zoho vendor sync complete: ${status.created} added, ${status.updated} updated`, "success");
+    await renderVendors(document.getElementById("page-container"));
+  } catch (error) { showToast(error.message || "Zoho vendor sync failed", "error"); }
+  finally { button.disabled = false; button.textContent = original; }
+};
+
 // 8. VENDORS MASTER
 async function renderVendors(container) {
   const vendors = await apiRequest("/api/v1/vendors");
@@ -733,7 +767,7 @@ async function renderVendors(container) {
   container.innerHTML = `
     <div class="page-header">
       <div>${exportButtons('vendors')}</div>
-      <button class="btn btn-primary" onclick="openAddVendorModal()">+ Add New Vendor</button>
+      <div style="display:flex;gap:8px;"><button class="btn btn-secondary" onclick="syncVendorsFromZoho(this)">Sync Vendors from Zoho</button><button class="btn btn-primary" onclick="openAddVendorModal()">+ Add New Vendor</button></div>
     </div>
 
     <div class="card">
@@ -754,10 +788,10 @@ async function renderVendors(container) {
             ${vendors.map(v => `
               <tr>
                 <td><strong>${escapeHtml(v.name)}</strong></td>
-                <td>${escapeHtml(v.contact_person || '—')}</td>
-                <td>${escapeHtml(v.email || '—')}</td>
-                <td>${escapeHtml(v.phone || '—')}</td>
-                <td><code>${escapeHtml(v.gstin || '—')}</code></td>
+                <td>${escapeHtml(v.contact_person || '-')}</td>
+                <td>${escapeHtml(v.email || '-')}</td>
+                <td>${escapeHtml(v.phone || '-')}</td>
+                <td><code>${escapeHtml(v.gstin || '-')}</code></td>
                 <td>${escapeHtml(v.state_code || '27')}</td>
                 <td>${escapeHtml(v.default_payment_terms || '30 Days Net')}</td>
               </tr>
@@ -833,8 +867,8 @@ async function renderLRs(container) {
       ${lrs.length ? lrs.map(lr => `<tr>
         <td><strong>${escapeHtml(lr.number)}</strong><br>${formatDate(lr.lr_date)}</td>
         <td><strong>${escapeHtml(lr.po_number)}</strong></td><td>${escapeHtml(lr.vendor_name)}</td>
-        <td>${escapeHtml(lr.transporter_name || '—')}<br>${escapeHtml(lr.transporter_contact || '—')}</td>
-        <td><span style="text-transform:capitalize;">${escapeHtml(lr.payment_status)}</span><br>${formatCurrency(lr.payment_amount || 0)}${lr.payment_date ? ` · ${formatDate(lr.payment_date)}` : ''}</td>
+        <td>${escapeHtml(lr.transporter_name || '-')}<br>${escapeHtml(lr.transporter_contact || '-')}</td>
+        <td><span style="text-transform:capitalize;">${escapeHtml(lr.payment_status)}</span><br>${formatCurrency(lr.payment_amount || 0)}${lr.payment_date ? ` ,  ${formatDate(lr.payment_date)}` : ''}</td>
         <td>${lr.document_filename ? `<a class="btn btn-secondary btn-sm" href="/api/v1/lrs/${lr.id}/document">Open LR</a>` : ''}</td>
       </tr>`).join('') : '<tr><td colspan="6" style="text-align:center;color:#64748b;">No LRs recorded. Attach an LR to an authorized PO to start tracking.</td></tr>'}
     </tbody></table></div></div>`;
@@ -845,7 +879,7 @@ window.openNewLRModal = function() {
   const pos = window.eligibleLRPOs || [];
   if (!pos.length) { showToast('There are no authorized POs available for LR attachment.', 'info'); return; }
   openModal('Attach Transport LR to Purchase Order', `<form id="new-lr-form">
-    <div class="form-group"><label class="form-label">Purchase Order *</label><select id="lr-po" class="form-select" required><option value="">Select PO</option>${pos.map(po => `<option value="${escapeHtml(po.id)}">${escapeHtml(po.number)} — ${escapeHtml(po.vendor_name)}</option>`).join('')}</select></div>
+    <div class="form-group"><label class="form-label">Purchase Order *</label><select id="lr-po" class="form-select" required><option value="">Select PO</option>${pos.map(po => `<option value="${escapeHtml(po.id)}">${escapeHtml(po.number)} - ${escapeHtml(po.vendor_name)}</option>`).join('')}</select></div>
     <div class="form-grid-2"><div class="form-group"><label class="form-label">LR Number *</label><input id="lr-number" class="form-input" required maxlength="80"></div><div class="form-group"><label class="form-label">LR Date</label><input id="lr-date" type="date" class="form-input"></div></div>
     <div class="form-grid-2"><div class="form-group"><label class="form-label">Transporter</label><input id="lr-transporter" class="form-input"></div><div class="form-group"><label class="form-label">Transporter Contact</label><input id="lr-contact" class="form-input" placeholder="Phone / email"></div></div>
     <div class="form-group"><label class="form-label">Transport Document (PDF/JPEG/PNG, max 10 MB)</label><input id="lr-file" type="file" class="form-input" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"></div>
@@ -888,9 +922,9 @@ async function renderTeam(container) {
                 <td><strong>${escapeHtml(u.full_name)}</strong></td>
                 <td>${escapeHtml(u.email)}</td>
                 <td><span style="font-weight:600; text-transform:capitalize;">${escapeHtml(u.role)}</span></td>
-                <td>${escapeHtml(u.department_name || '—')}</td>
-                <td>${u.can_procure ? '✔ Yes' : '—'}</td>
-                <td>${u.can_receive ? '✔ Yes' : '—'}</td>
+                <td>${escapeHtml(u.department_name || '-')}</td>
+                <td>${u.can_procure ? 'Yes' : '-'}</td>
+                <td>${u.can_receive ? 'Yes' : '-'}</td>
                 <td>${renderStatusBadge(u.status)}</td>
                 <td>
                   ${u.status === 'active' ? `
@@ -920,7 +954,7 @@ async function renderSettings(container) {
     <!-- Top Row: My Profile & Password Change -->
     <div style="display:grid; grid-template-columns:1fr 1fr; gap:20px; margin-bottom:20px;">
       <div class="card">
-        <h3 style="margin-bottom:14px;">👤 My Profile Details</h3>
+        <h3 style="margin-bottom:14px;">My Profile Details</h3>
         <form id="profile-form">
           <div class="form-group">
             <label class="form-label">Full Name</label>
@@ -937,18 +971,18 @@ async function renderSettings(container) {
           </div>
           <div class="form-group">
             <label class="form-label">Assigned Department / Role</label>
-            <input type="text" class="form-input" value="${escapeHtml(currentUser.department_name || 'Administration')} — Manager" disabled style="background:#f1f5f9; cursor:not-allowed;">
+            <input type="text" class="form-input" value="${escapeHtml(currentUser.department_name || 'Administration')} - Manager" disabled style="background:#f1f5f9; cursor:not-allowed;">
           </div>
           <button type="submit" class="btn btn-primary">Save Profile Details</button>
         </form>
       </div>
 
       <div class="card">
-        <h3 style="margin-bottom:14px;">🔒 Change Account Password</h3>
+        <h3 style="margin-bottom:14px;">Change Account Password</h3>
         <form id="password-form">
           <div class="form-group">
             <label class="form-label">Current Password</label>
-            <input type="password" id="current_password" class="form-input" placeholder="••••••••" autocomplete="current-password" required>
+            <input type="password" id="current_password" class="form-input" placeholder="********" autocomplete="current-password" required>
             <button type="button" class="btn btn-secondary btn-sm" onclick="const p=document.getElementById('current_password'); p.type=p.type==='password'?'text':'password'; this.textContent=p.type==='password'?'Show password':'Hide password';">Show password</button>
             <small style="color:#64748b;">Enter your current initial/bootstrap password.</small>
           </div>
@@ -976,7 +1010,7 @@ async function renderSettings(container) {
     <!-- Bottom Row: Company Settings & Departments -->
     <div style="display:grid; grid-template-columns:1fr 1fr; gap:20px;">
       <div class="card">
-        <h3 style="margin-bottom:14px;">⚙️ Procurement Rules & Company Details</h3>
+        <h3 style="margin-bottom:14px;">Procurement Rules & Company Details</h3>
         <form id="settings-form">
           <div class="form-group">
             <label class="form-label">GRN Over-receipt Tolerance (%)</label>
@@ -996,7 +1030,7 @@ async function renderSettings(container) {
       </div>
 
       <div class="card">
-        <h3 style="margin-bottom:14px;">🏢 Active Departments</h3>
+        <h3 style="margin-bottom:14px;">Active Departments</h3>
         <div style="display:flex; flex-direction:column; gap:8px;">
           ${depts.map(d => `
             <div style="display:flex; justify-content:space-between; padding:8px 12px; background:#f8fafc; border-radius:6px; border:1px solid #e2e8f0;">
@@ -1086,7 +1120,7 @@ async function renderAudit(container) {
                 <td><code>${escapeHtml(l.action)}</code></td>
                 <td>${escapeHtml(l.entity_type)}</td>
                 <td><code>${escapeHtml(l.entity_id)}</code></td>
-                <td>${escapeHtml(l.ip || '—')}</td>
+                <td>${escapeHtml(l.ip || '-')}</td>
               </tr>
             `).join("")}
           </tbody>
@@ -1128,7 +1162,7 @@ window.viewPRDetail = async function(prId) {
           ${pr.lines.map(l => `
             <tr>
               <td><strong>${escapeHtml(l.item_name_snapshot)}</strong></td>
-              <td>${escapeHtml(l.part_number || '—')}</td>
+              <td>${escapeHtml(l.part_number || '-')}</td>
               <td>${l.quantity}</td>
               <td>${escapeHtml(l.unit)}</td>
               <td>${renderStatusBadge(l.procure_status)}</td>
@@ -1206,11 +1240,8 @@ window.confirmRejectPR = async function(prId) {
 let mgrPRRowCounter = 0;
 
 window.openCreatePRModal = async function() {
-  const [depts, items] = await Promise.all([
-    apiRequest("/api/v1/departments"),
-    apiRequest("/api/v1/items")
-  ]);
-  window.mgrPRItemsMaster = items;
+  const depts = await apiRequest("/api/v1/departments");
+  window.mgrPRItemsMaster = [];
 
   const nextWeek = new Date();
   nextWeek.setDate(nextWeek.getDate() + 7);
@@ -1275,14 +1306,12 @@ window.addMgrPRLineRow = function() {
   div.innerHTML = `
     <div>
       <label class="form-label" style="font-size:10px;">Catalogue Item</label>
-      <input type="search" class="form-input mgr-pr-catalogue-input" list="${rowId}-catalogue" placeholder="Choose or type an item name..." oninput="searchMgrPRCatalogue(this, '${rowId}')" autocomplete="off">
-      <datalist id="${rowId}-catalogue">
-        ${(window.mgrPRItemsMaster || []).map(i => `<option value="${escapeHtml(i.name)} (${escapeHtml(i.sku)})"></option>`).join("")}
-      </datalist>
-      <select class="form-select mgr-pr-item" style="display:none;" onchange="onMgrPRItemSelect(this, '${rowId}')">
-        <option value="">-- Choose Item from Catalogue --</option>
-        ${(window.mgrPRItemsMaster || []).map(i => `<option value="${escapeHtml(i.id)}" data-name="${escapeHtml(i.name)}" data-part="${escapeHtml(i.part_number||'')}" data-unit="${escapeHtml(i.unit)}">${escapeHtml(i.name)} (${escapeHtml(i.sku)})</option>`).join("")}
-      </select>
+      <div style="position:relative;">
+        <input type="search" class="form-input mgr-pr-catalogue-input" style="padding-right:36px;" placeholder="Select an item..." onfocus="openMgrPRCatalogue(this, '${rowId}')" oninput="searchMgrPRCatalogue(this, '${rowId}')" autocomplete="off">
+        <button type="button" aria-label="Show item list" onclick="toggleMgrPRCatalogue('${rowId}')" style="position:absolute;right:3px;top:3px;height:30px;width:30px;border:0;background:transparent;cursor:pointer;font-size:16px;color:#475569;">&#9662;</button>
+        <div class="mgr-pr-catalogue-menu" hidden style="position:absolute;z-index:20;top:100%;left:0;right:0;max-height:240px;overflow:auto;background:#fff;border:1px solid #cbd5e1;border-radius:6px;box-shadow:0 8px 20px #0002;"></div>
+      </div>
+      <input type="hidden" class="mgr-pr-item" value="">
       <input type="text" class="form-input mgr-pr-name" style="margin-top:4px;" placeholder="Item name" required>
       <input type="hidden" class="mgr-pr-part" value="">
     </div>
@@ -1299,7 +1328,7 @@ window.addMgrPRLineRow = function() {
       <input type="text" class="form-input mgr-pr-notes" placeholder="Optional specs">
     </div>
     <div>
-      <button type="button" class="btn btn-danger btn-sm" onclick="document.getElementById('${rowId}').remove()">×</button>
+      <button type="button" class="btn btn-danger btn-sm" onclick="document.getElementById('${rowId}').remove()">Remove</button>
     </div>
   `;
   container.appendChild(div);
@@ -1332,7 +1361,7 @@ window.addCustomMgrPRLineRow = function() {
       <input type="text" class="form-input mgr-pr-notes" placeholder="Brand, dimensions, grade">
     </div>
     <div>
-      <button type="button" class="btn btn-danger btn-sm" onclick="document.getElementById('${rowId}').remove()">×</button>
+      <button type="button" class="btn btn-danger btn-sm" onclick="document.getElementById('${rowId}').remove()">Remove</button>
     </div>
   `;
   container.appendChild(div);
@@ -1348,13 +1377,65 @@ window.onMgrPRItemSelect = function(selectEl, rowId) {
   }
 };
 
+window.openMgrPRCatalogue = function(input, rowId) {
+  const row = document.getElementById(rowId);
+  const menu = row?.querySelector(".mgr-pr-catalogue-menu");
+  if (!menu) return;
+  menu.hidden = false;
+  if (row._catalogueQuery !== input.value.trim()) loadMgrPRCatalogue(row, input.value.trim(), true);
+};
+
+window.toggleMgrPRCatalogue = function(rowId) {
+  const row = document.getElementById(rowId);
+  const input = row?.querySelector(".mgr-pr-catalogue-input");
+  const menu = row?.querySelector(".mgr-pr-catalogue-menu");
+  if (!row || !input || !menu) return;
+  if (menu.hidden) { input.focus(); menu.hidden = false; openMgrPRCatalogue(input, rowId); } else menu.hidden = true;
+};
+
+async function loadMgrPRCatalogue(row, query, reset) {
+  if (reset) { row._catalogueQuery = query; row._cataloguePage = 0; row._catalogueMatches = []; row._catalogueRequestId = (row._catalogueRequestId || 0) + 1; }
+  if (!reset && row._catalogueLoading) return;
+  const requestId = row._catalogueRequestId;
+  const menu = row.querySelector(".mgr-pr-catalogue-menu");
+  row._catalogueLoading = true;
+  if (reset) menu.innerHTML = '<div style="padding:10px;color:#64748b;font-size:12px;">Loading items...</div>';
+  try {
+    const page = row._cataloguePage + 1;
+    const params = new URLSearchParams({page:String(page),page_size:"50",active_only:"true",fast:"true"});
+    if (query) params.set("q", query);
+    const result = await apiRequest(`/api/v1/items?${params}`);
+    if (requestId !== row._catalogueRequestId) return;
+    row._cataloguePage = page; row._catalogueHasMore = result.has_more; row._catalogueMatches.push(...result.items);
+    menu.innerHTML = row._catalogueMatches.map((item,index) => `<button type="button" data-item-index="${index}" style="display:block;width:100%;text-align:left;padding:9px 10px;border:0;border-bottom:1px solid #f1f5f9;background:#fff;cursor:pointer;"><strong>${escapeHtml(item.name)}</strong><span style="color:#64748b;"> (${escapeHtml(item.sku)})</span></button>`).join("") || '<div style="padding:10px;color:#64748b;font-size:12px;">No matching items.</div>';
+    if (row._catalogueHasMore) menu.insertAdjacentHTML("beforeend", '<div style="padding:8px;text-align:center;color:#64748b;font-size:12px;">Scroll for more items</div>');
+    menu.querySelectorAll("[data-item-index]").forEach(button => button.addEventListener("mousedown", event => { event.preventDefault(); selectMgrPRCatalogueItem(row.id, Number(button.dataset.itemIndex)); }));
+    menu.onscroll = () => { if (!row._catalogueLoading && row._catalogueHasMore && menu.scrollTop + menu.clientHeight >= menu.scrollHeight - 40) loadMgrPRCatalogue(row,row._catalogueQuery,false); };
+  } catch (_) { if (requestId === row._catalogueRequestId && reset) menu.innerHTML = '<div style="padding:10px;color:#b91c1c;font-size:12px;">Could not load catalogue items.</div>'; }
+  finally { if (requestId === row._catalogueRequestId) row._catalogueLoading = false; }
+}
+
+window.selectMgrPRCatalogueItem = function(rowId, index) {
+  const row = document.getElementById(rowId);
+  const item = row?._catalogueMatches?.[index];
+  if (!item) return;
+  row.querySelector(".mgr-pr-catalogue-input").value = `${item.name} (${item.sku})`;
+  row.querySelector(".mgr-pr-item").value = item.id;
+  row.querySelector(".mgr-pr-name").value = item.name;
+  row.querySelector(".mgr-pr-part").value = item.part_number || "";
+  row.querySelector(".mgr-pr-unit").value = item.unit || "Nos";
+  row.querySelector(".mgr-pr-catalogue-menu").hidden = true;
+};
+
 window.searchMgrPRCatalogue = function(input, rowId) {
   const row = document.getElementById(rowId);
-  const select = row?.querySelector(".mgr-pr-item");
-  if (!select) return;
-  const match = Array.from(select.options).find(option => option.value && option.textContent === input.value);
-  select.value = match ? match.value : "";
-  if (match) onMgrPRItemSelect(select, rowId);
+  if (!row) return;
+  row.querySelector(".mgr-pr-item").value = "";
+  const query = input.value.trim();
+  const menu = row.querySelector(".mgr-pr-catalogue-menu");
+  menu.hidden = false;
+  clearTimeout(row._catalogueTimer);
+  row._catalogueTimer = setTimeout(() => loadMgrPRCatalogue(row, query, true), 90);
 };
 
 window.saveMgrPR = async function(submitImmediately) {
@@ -1464,7 +1545,7 @@ window.openCreatePOModal = async function() {
       <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:6px; padding:12px; margin-bottom:16px;">
         <div style="display:flex; justify-content:space-between; font-weight:700; font-size:15px; color:var(--color-primary);">
           <span>Live Calculated Grand Total:</span>
-          <span id="po-grand-total-preview">₹0.00</span>
+          <span id="po-grand-total-preview">INR0.00</span>
         </div>
       </div>
 
@@ -1558,7 +1639,7 @@ window.addPOLineRow = function() {
       <input type="text" class="form-input po-line-unit" value="Nos" required>
     </div>
     <div>
-      <label class="form-label" style="font-size:10px;">Rate (₹)</label>
+      <label class="form-label" style="font-size:10px;">Rate (INR)</label>
       <input type="number" class="form-input po-line-rate" value="28.50" step="0.01" oninput="recalcPOTotals()" required>
     </div>
     <div>
@@ -1566,7 +1647,7 @@ window.addPOLineRow = function() {
       <input type="number" class="form-input po-line-tax" value="18" oninput="recalcPOTotals()" required>
     </div>
     <div>
-      <button type="button" class="btn btn-danger btn-sm" onclick="document.getElementById('${rowId}').remove(); recalcPOTotals();">×</button>
+      <button type="button" class="btn btn-danger btn-sm" onclick="document.getElementById('${rowId}').remove(); recalcPOTotals();">Remove</button>
     </div>
   `;
   container.appendChild(div);
@@ -1657,7 +1738,7 @@ window.openCreateGRNModal = async function() {
           <label class="form-label">Select Approved Purchase Order *</label>
           <select id="grn-po-id" class="form-select" onchange="onGRNPOSelected(this.value)" required>
             <option value="">-- Choose PO --</option>
-            ${eligiblePOs.map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.number)} — ${escapeHtml(p.vendor_name)} (${escapeHtml(p.status)})</option>`).join("")}
+            ${eligiblePOs.map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.number)} - ${escapeHtml(p.vendor_name)} (${escapeHtml(p.status)})</option>`).join("")}
           </select>
         </div>
         <div class="form-group">
@@ -1830,7 +1911,7 @@ window.openAddItemModal = function() {
           <input type="text" id="item-unit" class="form-input" value="Nos" required>
         </div>
         <div class="form-group">
-          <label class="form-label">Default Rate (₹)</label>
+          <label class="form-label">Default Rate (INR)</label>
           <input type="number" id="item-rate" class="form-input" value="35.00" step="0.01">
         </div>
         <div class="form-group">
@@ -1964,7 +2045,7 @@ window.openInviteUserModal = async function() {
         <div class="form-group">
           <label class="form-label">Department</label>
           <select id="u-dept" class="form-select">
-            <option value="">Loading departments…</option>
+            <option value="">Loading departments...</option>
           </select>
         </div>
       </div>
@@ -1975,7 +2056,7 @@ window.openInviteUserModal = async function() {
         <small style="color:#64748b;">Set a password now, or leave blank to create an invitation link for the user to set one.</small>
       </div>
       <div style="background:#f8fafc; padding:12px; border-radius:6px; margin-bottom:16px;">
-        <div style="font-weight:600; font-size:12px; margin-bottom:6px;">Per-User Capability Flags (§2.2):</div>
+        <div style="font-weight:600; font-size:12px; margin-bottom:6px;">Per-User Capability Flags (Section 2.2):</div>
         <label style="display:flex; align-items:center; gap:8px; font-size:12px; margin-bottom:4px;">
           <input type="checkbox" id="u-can-procure"> <strong>can_procure</strong> (Enquiries, PO create/submit, Vendors)
         </label>
@@ -1994,7 +2075,7 @@ window.openInviteUserModal = async function() {
     e.preventDefault();
     const submitButton = e.currentTarget.querySelector('button[type="submit"]');
     submitButton.disabled = true;
-    submitButton.textContent = "Creating…";
+    submitButton.textContent = "Creating...";
     const full_name = document.getElementById("u-name").value;
     const email = document.getElementById("u-email").value;
     const role = document.getElementById("u-role").value;
@@ -2069,10 +2150,9 @@ window.deleteUserAction = async function(userId, name) {
 };
 
 window.searchItems = function(term) {
-  const lower = (term || "").toLowerCase();
-  document.querySelectorAll("#items-table tbody tr").forEach(row => {
-    row.style.display = row.textContent.toLowerCase().includes(lower) ? "" : "none";
-  });
+  window.managerItemsQuery = term || "";
+  window.managerItemsPage = 0;
+  window.changeItemsPage(1);
 };
 
 window.viewPODetail = async function(poId) {
@@ -2083,8 +2163,8 @@ window.viewPODetail = async function(poId) {
         <div><strong>Vendor:</strong> ${escapeHtml(po.vendor_name)}</div>
         <div><strong>Status:</strong> ${renderStatusBadge(po.status)}</div>
       </div>
-      <div style="margin-top:6px;"><strong>Order Date:</strong> ${formatDate(po.order_date)} · <strong>Delivery:</strong> ${formatDate(po.delivery_date)}</div>
-      <div style="margin-top:6px;"><strong>Created By:</strong> ${escapeHtml(po.creator_name || '')} · <strong>Grand Total:</strong> ${formatCurrency(po.grand_total)}</div>
+      <div style="margin-top:6px;"><strong>Order Date:</strong> ${formatDate(po.order_date)} ,  <strong>Delivery:</strong> ${formatDate(po.delivery_date)}</div>
+      <div style="margin-top:6px;"><strong>Created By:</strong> ${escapeHtml(po.creator_name || '')} ,  <strong>Grand Total:</strong> ${formatCurrency(po.grand_total)}</div>
     </div>
     <h4>Line Items</h4>
     <div class="table-responsive" style="margin-top:8px;">
@@ -2140,11 +2220,11 @@ window.viewGRNDetail = async function(grnId) {
   openModal(`GRN ${grn.number}`, `
     <div style="margin-bottom:14px;">
       <div style="display:flex;justify-content:space-between;">
-        <div><strong>PO:</strong> ${escapeHtml(grn.po_number)} · <strong>Vendor:</strong> ${escapeHtml(grn.vendor_name)}</div>
+        <div><strong>PO:</strong> ${escapeHtml(grn.po_number)} ,  <strong>Vendor:</strong> ${escapeHtml(grn.vendor_name)}</div>
         <div><strong>Status:</strong> ${renderStatusBadge(grn.status)}</div>
       </div>
-      <div style="margin-top:6px;"><strong>Received Date:</strong> ${formatDate(grn.received_date)} · <strong>By:</strong> ${escapeHtml(grn.receiver_name || '')}</div>
-      <div style="margin-top:6px;"><strong>LR / Transporter:</strong> ${escapeHtml(grn.lr_number || '—')} / ${escapeHtml(grn.transporter || '—')}</div>
+      <div style="margin-top:6px;"><strong>Received Date:</strong> ${formatDate(grn.received_date)} ,  <strong>By:</strong> ${escapeHtml(grn.receiver_name || '')}</div>
+      <div style="margin-top:6px;"><strong>LR / Transporter:</strong> ${escapeHtml(grn.lr_number || '-')} / ${escapeHtml(grn.transporter || '-')}</div>
     </div>
     <h4>Received Lines</h4>
     <div class="table-responsive" style="margin-top:8px;">
