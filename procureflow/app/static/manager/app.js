@@ -511,16 +511,32 @@ window.openCreateEnquiryModal = async function() {
   openModal("Create Enquiry", `<form id="mgr-enq-form">
     <div class="form-group"><label class="form-label">Approved Requisition (optional)</label><select id="mgr-enq-pr" class="form-select"><option value="">Create a manual enquiry</option>${openPRs.map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.number)} - ${escapeHtml(p.purpose)}</option>`).join("")}</select></div>
     <div class="form-group"><label class="form-label">Subject *</label><input id="mgr-enq-subject" class="form-input" required placeholder="Request for quotation"></div>
-    <div class="form-grid-3"><div class="form-group"><label class="form-label">Manual item name</label><input id="mgr-enq-item" class="form-input" placeholder="Required only without a PR"></div><div class="form-group"><label class="form-label">Quantity</label><input id="mgr-enq-qty" type="number" min="0.01" step="0.01" class="form-input" value="1"></div><div class="form-group"><label class="form-label">Unit</label><input id="mgr-enq-unit" class="form-input" value="Nos"></div></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin:14px 0 8px;">
+      <h4 style="margin:0;">Items to Quote</h4>
+      <div style="display:flex;gap:8px;">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="addMgrEnqLineRow()">+ Catalogue Item</button>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="addCustomMgrEnqLineRow()">+ Custom Item</button>
+      </div>
+    </div>
+    <div id="mgr-enq-lines-container"></div>
     <div class="form-group"><label class="form-label">Invite Vendors *</label><div style="max-height:180px;overflow:auto">${vendors.map(v => `<label style="display:block;margin:6px 0"><input type="checkbox" name="mgr-enq-vendor" value="${escapeHtml(v.id)}"> ${escapeHtml(v.name)}</label>`).join("")}</div></div>
     <div style="display:flex;justify-content:flex-end;gap:8px"><button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button><button class="btn btn-primary">Create Enquiry</button></div></form>`);
+  addMgrEnqLineRow();
   document.getElementById("mgr-enq-form").addEventListener("submit", async e => {
     e.preventDefault();
     const vendor_ids = [...document.querySelectorAll('input[name="mgr-enq-vendor"]:checked')].map(x => x.value);
     if (!vendor_ids.length) return showToast("Select at least one vendor.", "error");
     const requisition_id = document.getElementById("mgr-enq-pr").value;
-    const item_name = document.getElementById("mgr-enq-item").value.trim();
-    if (!requisition_id && !item_name) return showToast("Enter a manual item or select an approved requisition.", "error");
+    const lines = [];
+    document.querySelectorAll("#mgr-enq-lines-container .mgr-enq-line-row").forEach(r => {
+      const item_name = r.querySelector(".mgr-pr-name").value.trim();
+      const quantity = parseFloat(r.querySelector(".mgr-pr-qty").value) || 0;
+      const unit = r.querySelector(".mgr-pr-unit").value.trim() || "Nos";
+      if (item_name && quantity > 0) {
+        lines.push({ item_id: r.querySelector(".mgr-pr-item").value || null, item_name, quantity, unit });
+      }
+    });
+    if (!requisition_id && !lines.length) return showToast("Add at least one item or select an approved requisition.", "error");
     try {
       const result = await apiRequest("/api/v1/enquiries", {
         method: "POST",
@@ -528,7 +544,7 @@ window.openCreateEnquiryModal = async function() {
           requisition_id: requisition_id || null,
           subject: document.getElementById("mgr-enq-subject").value,
           vendor_ids,
-          lines: requisition_id ? [] : [{ item_name, quantity: Number(document.getElementById("mgr-enq-qty").value), unit: document.getElementById("mgr-enq-unit").value }]
+          lines: requisition_id ? [] : lines
         })
       });
       showToast(`Enquiry ${result.number} created.`, "success");
@@ -536,6 +552,73 @@ window.openCreateEnquiryModal = async function() {
       renderCurrentPage();
     } catch (_) {}
   });
+};
+
+let mgrEnqRowCounter = 0;
+
+window.addMgrEnqLineRow = function() {
+  const container = document.getElementById("mgr-enq-lines-container");
+  if (!container) return;
+  const rowId = "mgr-enq-row-" + (++mgrEnqRowCounter);
+  const div = document.createElement("div");
+  div.className = "mgr-enq-line-row";
+  div.id = rowId;
+  div.style.cssText = "display:grid; grid-template-columns: 2.5fr 1fr 1fr auto; gap:8px; align-items:end; margin-bottom:8px; padding:8px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px;";
+  div.innerHTML = `
+    <div>
+      <label class="form-label" style="font-size:10px;">Catalogue Item</label>
+      <div style="position:relative;">
+        <input type="search" class="form-input mgr-pr-catalogue-input" style="padding-right:36px;" placeholder="Select an item..." onfocus="openMgrPRCatalogue(this, '${rowId}')" oninput="searchMgrPRCatalogue(this, '${rowId}')" autocomplete="off">
+        <button type="button" aria-label="Show item list" onclick="toggleMgrPRCatalogue('${rowId}')" style="position:absolute;right:3px;top:3px;height:30px;width:30px;border:0;background:transparent;cursor:pointer;font-size:16px;color:#475569;">&#9662;</button>
+        <div class="mgr-pr-catalogue-menu" hidden style="position:absolute;z-index:20;top:100%;left:0;right:0;max-height:240px;overflow:auto;background:#fff;border:1px solid #cbd5e1;border-radius:6px;box-shadow:0 8px 20px #0002;"></div>
+      </div>
+      <input type="hidden" class="mgr-pr-item" value="">
+      <input type="text" class="form-input mgr-pr-name" style="margin-top:4px;" placeholder="Item name" required>
+      <input type="hidden" class="mgr-pr-part" value="">
+    </div>
+    <div>
+      <label class="form-label" style="font-size:10px;">Quantity *</label>
+      <input type="number" class="form-input mgr-pr-qty" value="1" min="0.01" step="0.01" required>
+    </div>
+    <div>
+      <label class="form-label" style="font-size:10px;">Unit *</label>
+      <input type="text" class="form-input mgr-pr-unit" value="Nos" required>
+    </div>
+    <div>
+      <button type="button" class="btn btn-danger btn-sm" onclick="document.getElementById('${rowId}').remove()">Remove</button>
+    </div>
+  `;
+  container.appendChild(div);
+};
+
+window.addCustomMgrEnqLineRow = function() {
+  const container = document.getElementById("mgr-enq-lines-container");
+  if (!container) return;
+  const rowId = "mgr-enq-row-" + (++mgrEnqRowCounter);
+  const div = document.createElement("div");
+  div.className = "mgr-enq-line-row";
+  div.id = rowId;
+  div.style.cssText = "display:grid; grid-template-columns: 2.5fr 1fr 1fr auto; gap:8px; align-items:end; margin-bottom:8px; padding:8px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:6px;";
+  div.innerHTML = `
+    <div>
+      <label class="form-label" style="font-size:10px; color:var(--color-primary);">Custom Item *</label>
+      <input type="text" class="form-input mgr-pr-name" placeholder="Describe item needed" required>
+      <input type="hidden" class="mgr-pr-item" value="">
+      <input type="hidden" class="mgr-pr-part" value="">
+    </div>
+    <div>
+      <label class="form-label" style="font-size:10px;">Quantity *</label>
+      <input type="number" class="form-input mgr-pr-qty" value="1" min="0.01" step="0.01" required>
+    </div>
+    <div>
+      <label class="form-label" style="font-size:10px;">Unit *</label>
+      <input type="text" class="form-input mgr-pr-unit" value="Nos" required>
+    </div>
+    <div>
+      <button type="button" class="btn btn-danger btn-sm" onclick="document.getElementById('${rowId}').remove()">Remove</button>
+    </div>
+  `;
+  container.appendChild(div);
 };
 
 window.createEnquiryFromPRModal = async function(prId) {
