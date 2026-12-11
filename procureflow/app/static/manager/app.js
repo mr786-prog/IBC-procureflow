@@ -510,7 +510,7 @@ window.openCreateEnquiryModal = async function() {
   const openPRs = prs.filter(p => ["approved", "in_progress"].includes(p.status));
   openModal("Create Enquiry", `<form id="mgr-enq-form">
     <div class="form-group"><label class="form-label">Approved Requisition (optional)</label><select id="mgr-enq-pr" class="form-select"><option value="">Create a manual enquiry</option>${openPRs.map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.number)} - ${escapeHtml(p.purpose)}</option>`).join("")}</select></div>
-    <div class="form-group"><label class="form-label">Subject *</label><input id="mgr-enq-subject" class="form-input" required placeholder="Request for quotation"></div>
+    <div class="form-group"><label class="form-label">Subject</label><input id="mgr-enq-subject" class="form-input" placeholder="Request for quotation"></div>
     <div style="display:flex;justify-content:space-between;align-items:center;margin:14px 0 8px;">
       <h4 style="margin:0;">Items to Quote</h4>
       <div style="display:flex;gap:8px;">
@@ -1018,18 +1018,48 @@ window.syncVendorsFromZoho = async function(button) {
 };
 
 // 8. VENDORS MASTER
+function renderVendorRows(vendors) {
+  if (!vendors.length) {
+    return '<tr><td colspan="8" style="text-align:center;color:#64748b;">No vendors found.</td></tr>';
+  }
+  return vendors.map(v => `
+              <tr>
+                <td><strong>${escapeHtml(v.name)}</strong></td>
+                <td>${escapeHtml(v.contact_person || '-')}</td>
+                <td>${escapeHtml(v.email || '-')}</td>
+                <td>${escapeHtml(v.phone || '-')}</td>
+                <td><code>${escapeHtml(v.gstin || '-')}</code></td>
+                <td>${escapeHtml(v.state_code || '27')}</td>
+                <td>${escapeHtml(v.default_payment_terms || '30 Days Net')}</td>
+                <td><button class="btn btn-danger btn-sm" onclick="deleteVendorAction(${jsArg(v.id)}, ${jsArg(v.name)})">Delete</button></td>
+              </tr>
+            `).join("");
+}
+
+let vendorsSearchTimer = null;
+
+window.searchVendors = function(term) {
+  clearTimeout(vendorsSearchTimer);
+  vendorsSearchTimer = setTimeout(async () => {
+    const q = (term || "").trim();
+    const vendors = await apiRequest(`/api/v1/vendors${q ? `?q=${encodeURIComponent(q)}` : ""}`);
+    const body = document.querySelector("#vendors-table tbody");
+    if (body) body.innerHTML = renderVendorRows(vendors);
+  }, 250);
+};
+
 async function renderVendors(container) {
   const vendors = await apiRequest("/api/v1/vendors");
 
   container.innerHTML = `
     <div class="page-header">
-      <div>${exportButtons('vendors')}</div>
+      <div style="display:flex;align-items:center;gap:8px;"><input type="text" id="vendors-search" class="form-input" style="max-width:300px;" placeholder="Search name, contact, GSTIN..." oninput="searchVendors(this.value)">${exportButtons('vendors')}</div>
       <div style="display:flex;gap:8px;"><button class="btn btn-secondary" onclick="syncVendorsFromZoho(this)">Sync Vendors from Zoho</button><button class="btn btn-primary" onclick="openAddVendorModal()">+ Add New Vendor</button></div>
     </div>
 
     <div class="card">
       <div class="table-responsive">
-        <table class="table">
+        <table class="table" id="vendors-table">
           <thead>
             <tr>
               <th>Vendor Name</th>
@@ -1043,18 +1073,7 @@ async function renderVendors(container) {
             </tr>
           </thead>
           <tbody>
-            ${vendors.map(v => `
-              <tr>
-                <td><strong>${escapeHtml(v.name)}</strong></td>
-                <td>${escapeHtml(v.contact_person || '-')}</td>
-                <td>${escapeHtml(v.email || '-')}</td>
-                <td>${escapeHtml(v.phone || '-')}</td>
-                <td><code>${escapeHtml(v.gstin || '-')}</code></td>
-                <td>${escapeHtml(v.state_code || '27')}</td>
-                <td>${escapeHtml(v.default_payment_terms || '30 Days Net')}</td>
-                <td><button class="btn btn-danger btn-sm" onclick="deleteVendorAction(${jsArg(v.id)}, ${jsArg(v.name)})">Delete</button></td>
-              </tr>
-            `).join("")}
+            ${renderVendorRows(vendors)}
           </tbody>
         </table>
       </div>
@@ -1645,8 +1664,8 @@ window.openCreatePRModal = async function() {
       </div>
 
       <div class="form-group">
-        <label class="form-label">Business Purpose / Reason *</label>
-        <input type="text" id="mgr-pr-purpose" class="form-input" placeholder="e.g. Monthly fastener replenishment / Machine maintenance" required>
+        <label class="form-label">Business Purpose / Reason</label>
+        <input type="text" id="mgr-pr-purpose" class="form-input" placeholder="e.g. Monthly fastener replenishment / Machine maintenance">
       </div>
 
       <div style="display:flex; justify-content:space-between; align-items:center; margin: 14px 0 8px;">
@@ -1818,10 +1837,6 @@ window.saveMgrPR = async function(submitImmediately) {
   const purpose = document.getElementById("mgr-pr-purpose").value.trim();
   const approval_required = false;
 
-  if (!purpose) {
-    showToast("Please enter a purpose for this requisition", "error");
-    return;
-  }
   if (!required_by) {
     showToast("Please select a required by date", "error");
     return;

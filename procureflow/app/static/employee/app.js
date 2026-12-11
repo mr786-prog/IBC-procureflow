@@ -217,7 +217,7 @@ window.openEmployeeEnquiryModal = async function(sourcePRId = "") {
   const prs = prsData.items || prsData;
   const openPRs=prs.filter(p=>['approved','in_progress'].includes(p.status));
   openModal("Create Enquiry", `<form id="emp-enq-form"><div class="form-group"><label class="form-label">Approved Requisition (optional)</label><select id="emp-enq-pr" class="form-select"><option value="">Create a manual enquiry</option>${openPRs.map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.number)} - ${escapeHtml(p.purpose)}</option>`).join("")}</select></div>
-    <div class="form-group"><label class="form-label">Subject *</label><input id="emp-enq-subject" class="form-input" required placeholder="Request for quotation"></div>
+    <div class="form-group"><label class="form-label">Subject</label><input id="emp-enq-subject" class="form-input" placeholder="Request for quotation"></div>
     <div style="display:flex;justify-content:space-between;align-items:center;margin:14px 0 8px;">
       <h4 style="margin:0;">Items to Quote</h4>
       <div style="display:flex;gap:8px;">
@@ -568,8 +568,8 @@ async function renderNewRequisition(container) {
         </div>
 
         <div class="form-group">
-          <label class="form-label">Business Purpose / Reason *</label>
-          <input type="text" id="pr-purpose" class="form-input" placeholder="e.g. Die repair for Header Machine #4 / Plant Maintenance" required>
+          <label class="form-label">Business Purpose / Reason</label>
+          <input type="text" id="pr-purpose" class="form-input" placeholder="e.g. Die repair for Header Machine #4 / Plant Maintenance">
         </div>
 
         <div style="display:flex; justify-content:space-between; align-items:center; margin: 20px 0 10px;">
@@ -746,11 +746,6 @@ window.savePR = async function(submitImmediately) {
   const priority = document.getElementById("pr-priority").value;
   const purpose = document.getElementById("pr-purpose").value;
   const approval_required = document.querySelector('input[name="pr-approval"]:checked').value === "true";
-
-  if (!purpose.trim()) {
-    showToast("Please enter a purpose for this requisition", "error");
-    return;
-  }
 
   const rows = document.querySelectorAll(".requisition-item-row");
   const lines = [];

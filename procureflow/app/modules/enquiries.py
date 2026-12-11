@@ -12,7 +12,7 @@ from ..core.audit import log_audit
 router = APIRouter(prefix="/api/v1/enquiries", tags=["enquiries"])
 
 class EnquiryCreate(BaseModel):
-    subject: str
+    subject: str = ""
     requisition_id: Optional[str] = None
     terms: Optional[str] = "Standard warranty, payment 30 days after GRN, delivery door delivered."
     line_ids: Optional[List[str]] = []

@@ -23,7 +23,7 @@ class RequisitionLineItem(BaseModel):
 class RequisitionCreate(BaseModel):
     department_id: str
     required_by: str
-    purpose: str
+    purpose: str = ""
     priority: Literal["low", "normal", "high", "urgent"] = "normal"
     approval_required: bool = True
     lines: List[RequisitionLineItem]
