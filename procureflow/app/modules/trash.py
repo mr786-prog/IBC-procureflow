@@ -18,6 +18,8 @@ _DOC_TYPES = {
     "requisition": ("requisitions", "requested_by"),
     "enquiry": ("enquiries", "created_by"),
     "purchase_order": ("purchase_orders", "created_by"),
+    "grn": ("grns", "received_by"),
+    "lr": ("lrs", "created_by"),
 }
 
 
@@ -30,7 +32,7 @@ def purge_deleted_documents() -> dict:
     conn = get_connection()
     cursor = conn.cursor()
     cutoff = _cutoff_iso()
-    counts = {"purchase_orders": 0, "requisitions": 0, "enquiries": 0}
+    counts = {"purchase_orders": 0, "grns": 0, "lrs": 0, "requisitions": 0, "enquiries": 0}
 
     # Purchase orders first so their lines/GRNs/LRs are removed before requisitions/enquiries.
     expired_pos = [row[0] for row in cursor.execute(
@@ -44,6 +46,40 @@ def purge_deleted_documents() -> dict:
             conn.execute("DELETE FROM lrs WHERE purchase_order_id = ?", (po_id,))
             conn.execute("DELETE FROM purchase_orders WHERE id = ?", (po_id,))
             counts["purchase_orders"] += 1
+
+    expired_grns = cursor.execute(
+        "SELECT id, purchase_order_id FROM grns WHERE deleted_at IS NOT NULL AND deleted_at < ?",
+        (cutoff,),
+    ).fetchall()
+    for grn_id, po_id in expired_grns:
+        with conn:
+            reversals = cursor.execute(
+                "SELECT po_line_id, accepted_qty FROM grn_lines WHERE grn_id = ?", (grn_id,)
+            ).fetchall()
+            conn.executemany(
+                "UPDATE po_lines SET received_qty = MAX(0, received_qty - ?) WHERE id = ?",
+                [(row["accepted_qty"], row["po_line_id"]) for row in reversals],
+            )
+            totals = cursor.execute("""
+            SELECT SUM(quantity) AS total_ordered, SUM(received_qty) AS total_received
+            FROM po_lines WHERE purchase_order_id = ?
+            """, (po_id,)).fetchone()
+            tot_ordered, tot_rec = totals["total_ordered"] or 0.0, totals["total_received"] or 0.0
+            po_status = "sent" if tot_rec == 0 else ("received" if tot_rec >= tot_ordered else "part_received")
+            conn.execute("UPDATE purchase_orders SET status = ?, updated_at = ? WHERE id = ?",
+                         (po_status, datetime.now(timezone.utc).isoformat(), po_id))
+            conn.execute("DELETE FROM grn_lines WHERE grn_id = ?", (grn_id,))
+            conn.execute("DELETE FROM grns WHERE id = ?", (grn_id,))
+            counts["grns"] += 1
+
+    expired_lrs = [row[0] for row in cursor.execute(
+        "SELECT id FROM lrs WHERE deleted_at IS NOT NULL AND deleted_at < ?",
+        (cutoff,),
+    ).fetchall()]
+    for lr_id in expired_lrs:
+        with conn:
+            conn.execute("DELETE FROM lrs WHERE id = ?", (lr_id,))
+            counts["lrs"] += 1
 
     expired_prs = [row[0] for row in cursor.execute(
         "SELECT id FROM requisitions WHERE deleted_at IS NOT NULL AND deleted_at < ?",
@@ -101,6 +137,8 @@ def list_trash(user: dict = Depends(get_current_user)):
     pr_params = [] if is_manager else [user["id"]]
     enq_params = [] if is_manager else [user["id"]]
     po_params = [] if is_manager else [user["id"]]
+    grn_params = [] if is_manager else [user["id"]]
+    lr_params = [] if is_manager else [user["id"]]
 
     requisitions = [dict(r) for r in cursor.execute(f"""
     SELECT id, number, status, purpose, deleted_at, created_at, requested_by
@@ -120,11 +158,25 @@ def list_trash(user: dict = Depends(get_current_user)):
     ORDER BY deleted_at DESC
     """, po_params).fetchall()]
 
+    grns = [dict(r) for r in cursor.execute(f"""
+    SELECT id, number, status, received_date, deleted_at, created_at, received_by
+    FROM grns WHERE deleted_at IS NOT NULL{owner_clause("received_by")}
+    ORDER BY deleted_at DESC
+    """, grn_params).fetchall()]
+
+    lrs = [dict(r) for r in cursor.execute(f"""
+    SELECT id, number, lr_date, payment_status, deleted_at, created_at, created_by, purchase_order_id
+    FROM lrs WHERE deleted_at IS NOT NULL{owner_clause("created_by")}
+    ORDER BY deleted_at DESC
+    """, lr_params).fetchall()]
+
     return {
         "retention_days": RETENTION_DAYS,
         "requisitions": requisitions,
         "enquiries": enquiries,
         "purchase_orders": purchase_orders,
+        "grns": grns,
+        "lrs": lrs,
     }
 
 
@@ -149,8 +201,10 @@ def restore_document(doc_type: str, doc_id: str, request: Request, user: dict = 
         raise HTTPException(status_code=403, detail="You can only restore your own documents.")
 
     now = datetime.now(timezone.utc).isoformat()
+    updated_at_sql = "" if table == "grns" else ", updated_at = ?"
+    params = (doc_id,) if table == "grns" else (now, doc_id)
     with conn:
-        conn.execute(f"UPDATE {table} SET deleted_at = NULL, updated_at = ? WHERE id = ?", (now, doc_id))
+        conn.execute(f"UPDATE {table} SET deleted_at = NULL{updated_at_sql} WHERE id = ?", params)
         log_audit(
             action=f"{doc_type}.restore",
             entity_type=doc_type,

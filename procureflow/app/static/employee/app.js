@@ -270,17 +270,35 @@ window.deleteEmployeePO = async function(poId, poNumber) {
 async function renderEmployeeGRNs(container) {
   const [grns,lrs]=await Promise.all([apiRequest("/api/v1/grns"),apiRequest("/api/v1/lrs")]);
   const lrsByPo=lrs.reduce((map,lr)=>{(map[lr.purchase_order_id]||=[]).push(lr);return map;},{});
-  container.innerHTML=`<div class="page-header"><button class="btn btn-secondary" onclick="navigateTo('lrs')">Manage LRs & payments</button><button class="btn btn-primary" onclick="openEmployeeGRNModal()">+ Post GRN</button></div><div class="card"><div class="table-responsive"><table class="table"><thead><tr><th>GRN</th><th>PO</th><th>Vendor</th><th>Date</th><th>Status</th><th>Transport LRs</th></tr></thead><tbody>${grns.map(g=>{const attached=lrsByPo[g.purchase_order_id]||[];return `<tr><td>${escapeHtml(g.number)}</td><td>${escapeHtml(g.po_number)}</td><td>${escapeHtml(g.vendor_name)}</td><td>${formatDate(g.received_date)}</td><td>${renderStatusBadge(g.status)}</td><td>${attached.map(lr=>`<div><strong>${escapeHtml(lr.number)}</strong>${lr.document_filename?` ,  <a href="/api/v1/lrs/${lr.id}/document">Document</a>`:''}</div>`).join('')||'<span style="color:#64748b;">None attached</span>'}<br><button class="btn btn-secondary btn-sm" onclick="openEmployeeLRModal('${g.purchase_order_id}')">+ Attach LR</button></td></tr>`}).join("")||'<tr><td colspan="6">No goods receipts yet.</td></tr>'}</tbody></table></div></div>`;
+  container.innerHTML=`<div class="page-header"><button class="btn btn-secondary" onclick="navigateTo('lrs')">Manage LRs & payments</button><button class="btn btn-primary" onclick="openEmployeeGRNModal()">+ Post GRN</button></div><div class="card"><div class="table-responsive"><table class="table"><thead><tr><th>GRN</th><th>PO</th><th>Vendor</th><th>Date</th><th>Status</th><th>Transport LRs</th><th>Actions</th></tr></thead><tbody>${grns.map(g=>{const attached=lrsByPo[g.purchase_order_id]||[];return `<tr><td>${escapeHtml(g.number)}</td><td>${escapeHtml(g.po_number)}</td><td>${escapeHtml(g.vendor_name)}</td><td>${formatDate(g.received_date)}</td><td>${renderStatusBadge(g.status)}</td><td>${attached.map(lr=>`<div><strong>${escapeHtml(lr.number)}</strong>${lr.document_filename?` ,  <a href="/api/v1/lrs/${lr.id}/document">Document</a>`:''}</div>`).join('')||'<span style="color:#64748b;">None attached</span>'}<br><button class="btn btn-secondary btn-sm" onclick="openEmployeeLRModal('${g.purchase_order_id}')">+ Attach LR</button></td><td>${(g.received_by===currentUser.id || currentUser.role==='manager')?`<button class="btn btn-danger btn-sm" onclick="deleteEmployeeGRN(${jsArg(g.id)}, ${jsArg(g.number)})">Delete</button>`:'-'}</td></tr>`}).join("")||'<tr><td colspan="7">No goods receipts yet.</td></tr>'}</tbody></table></div></div>`;
 }
+
+window.deleteEmployeeGRN = async function(grnId, grnNumber) {
+  if (!confirm(`Delete GRN ${grnNumber}? It will be moved to Trash for 15 days.`)) return;
+  try {
+    await apiRequest(`/api/v1/grns/${grnId}`, { method: "DELETE" });
+    showToast("GRN moved to trash.", "success");
+    renderCurrentPage();
+  } catch (_) {}
+};
 
 async function renderEmployeeLRs(container) {
   const [lrs,pos]=await Promise.all([apiRequest('/api/v1/lrs'),apiRequest('/api/v1/purchase-orders')]);
   window.employeeLRPOs=pos.filter(p=>['approved','sent','part_received','received','closed'].includes(p.status));
   container.innerHTML=`<div class="page-header"><p style="color:#64748b;">Attach the transport receipt after pickup. Track follow-up contacts and transport payments here.</p><button class="btn btn-primary" onclick="openEmployeeLRModal()">+ Attach LR to PO</button></div>
     <div class="card"><div class="table-responsive"><table class="table"><thead><tr><th>LR / Date</th><th>PO</th><th>Vendor</th><th>Transporter / Contact</th><th>Payment</th><th>Document / Action</th></tr></thead><tbody>
-    ${lrs.map(lr=>`<tr><td><strong>${escapeHtml(lr.number)}</strong><br>${formatDate(lr.lr_date)}</td><td>${escapeHtml(lr.po_number)}</td><td>${escapeHtml(lr.vendor_name)}</td><td>${escapeHtml(lr.transporter_name||'-')}<br>${escapeHtml(lr.transporter_contact||'-')}</td><td>${escapeHtml(lr.payment_status)} ,  ${formatCurrency(lr.payment_amount||0)}${lr.payment_date?`<br>${formatDate(lr.payment_date)}`:''}</td><td>${lr.document_filename?`<a href="/api/v1/lrs/${lr.id}/document" class="btn btn-secondary btn-sm">View LR</a>`:''}<button class="btn btn-secondary btn-sm" onclick="editEmployeeLR('${lr.id}',${jsArg(lr.payment_status)},${Number(lr.payment_amount||0)},${jsArg(lr.payment_date||'')},${jsArg(lr.payment_reference||'')},${jsArg(lr.transporter_name||'')},${jsArg(lr.transporter_contact||'')})">Update</button></td></tr>`).join('')||'<tr><td colspan="6" style="text-align:center;color:#64748b;">No LRs attached to POs yet.</td></tr>'}
+    ${lrs.map(lr=>`<tr><td><strong>${escapeHtml(lr.number)}</strong><br>${formatDate(lr.lr_date)}</td><td>${escapeHtml(lr.po_number)}</td><td>${escapeHtml(lr.vendor_name)}</td><td>${escapeHtml(lr.transporter_name||'-')}<br>${escapeHtml(lr.transporter_contact||'-')}</td><td>${escapeHtml(lr.payment_status)} ,  ${formatCurrency(lr.payment_amount||0)}${lr.payment_date?`<br>${formatDate(lr.payment_date)}`:''}</td><td>${lr.document_filename?`<a href="/api/v1/lrs/${lr.id}/document" class="btn btn-secondary btn-sm">View LR</a>`:''}<button class="btn btn-secondary btn-sm" onclick="editEmployeeLR('${lr.id}',${jsArg(lr.payment_status)},${Number(lr.payment_amount||0)},${jsArg(lr.payment_date||'')},${jsArg(lr.payment_reference||'')},${jsArg(lr.transporter_name||'')},${jsArg(lr.transporter_contact||'')})">Update</button>${(lr.created_by===currentUser.id || currentUser.role==='manager')?` <button class="btn btn-danger btn-sm" onclick="deleteEmployeeLR(${jsArg(lr.id)}, ${jsArg(lr.number)})">Delete</button>`:''}</td></tr>`).join('')||'<tr><td colspan="6" style="text-align:center;color:#64748b;">No LRs attached to POs yet.</td></tr>'}
     </tbody></table></div></div>`;
 }
+
+window.deleteEmployeeLR = async function(lrId, lrNumber) {
+  if (!confirm(`Delete LR ${lrNumber}? It will be moved to Trash for 15 days.`)) return;
+  try {
+    await apiRequest(`/api/v1/lrs/${lrId}`, { method: "DELETE" });
+    showToast("LR moved to trash.", "success");
+    renderCurrentPage();
+  } catch (_) {}
+};
 
 window.openEmployeeLRModal=function(poId='') {
   const pos=window.employeeLRPOs||[];
@@ -879,6 +897,18 @@ async function renderEmployeeTrash(container) {
       <h4>Purchase Orders</h4>
       <div class="table-responsive"><table class="table"><thead><tr><th>Number</th><th>Status</th><th>Order Date</th><th>Deleted At</th><th>Action</th></tr></thead><tbody>
         ${data.purchase_orders.length ? data.purchase_orders.map(p=>`<tr><td><strong>${escapeHtml(p.number)}</strong></td><td>${renderStatusBadge(p.status)}</td><td>${formatDate(p.order_date)}</td><td>${formatDate(p.deleted_at)}</td><td>${actionBtn('purchase_order', p.id)}</td></tr>`).join('') : '<tr><td colspan="5" style="text-align:center;color:#64748b;">No deleted purchase orders.</td></tr>'}
+      </tbody></table></div>
+    </div>
+    <div class="card" style="margin-bottom:16px;">
+      <h4>Goods Receipt Notes</h4>
+      <div class="table-responsive"><table class="table"><thead><tr><th>Number</th><th>Status</th><th>Received Date</th><th>Deleted At</th><th>Action</th></tr></thead><tbody>
+        ${(data.grns||[]).length ? data.grns.map(g=>`<tr><td><strong>${escapeHtml(g.number)}</strong></td><td>${renderStatusBadge(g.status)}</td><td>${formatDate(g.received_date)}</td><td>${formatDate(g.deleted_at)}</td><td>${actionBtn('grn', g.id)}</td></tr>`).join('') : '<tr><td colspan="5" style="text-align:center;color:#64748b;">No deleted GRNs.</td></tr>'}
+      </tbody></table></div>
+    </div>
+    <div class="card">
+      <h4>Lorry Receipts</h4>
+      <div class="table-responsive"><table class="table"><thead><tr><th>Number</th><th>Payment</th><th>LR Date</th><th>Deleted At</th><th>Action</th></tr></thead><tbody>
+        ${(data.lrs||[]).length ? data.lrs.map(lr=>`<tr><td><strong>${escapeHtml(lr.number)}</strong></td><td>${escapeHtml(lr.payment_status)}</td><td>${formatDate(lr.lr_date)}</td><td>${formatDate(lr.deleted_at)}</td><td>${actionBtn('lr', lr.id)}</td></tr>`).join('') : '<tr><td colspan="5" style="text-align:center;color:#64748b;">No deleted LRs.</td></tr>'}
       </tbody></table></div>
     </div>`;
 }

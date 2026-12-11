@@ -44,7 +44,7 @@ def list_grns(po_id: Optional[str] = None, user: dict = Depends(get_current_user
     JOIN purchase_orders po ON g.purchase_order_id = po.id
     JOIN vendors v ON po.vendor_id = v.id
     JOIN profiles p ON g.received_by = p.id
-    WHERE 1=1
+    WHERE g.deleted_at IS NULL
     """
     params = []
     if po_id:
@@ -66,7 +66,7 @@ def get_grn(grn_id: str, user: dict = Depends(get_current_user)):
     JOIN purchase_orders po ON g.purchase_order_id = po.id
     JOIN vendors v ON po.vendor_id = v.id
     JOIN profiles p ON g.received_by = p.id
-    WHERE g.id = ?
+    WHERE g.id = ? AND g.deleted_at IS NULL
     """, (grn_id,))
     row = cursor.fetchone()
     if not row:
@@ -240,3 +240,31 @@ def void_grn(grn_id: str, payload: GRNVoidAction, request: Request, user: dict =
             commit=False,
         )
     return {"status": "success", "message": "GRN voided and PO quantities reversed"}
+
+@router.delete("/{grn_id}")
+def delete_grn(grn_id: str, request: Request, user: dict = Depends(get_current_user)):
+    require_receive_access(user)
+    conn = get_connection()
+    cursor = conn.cursor()
+    grn = cursor.execute("SELECT * FROM grns WHERE id = ? AND deleted_at IS NULL", (grn_id,)).fetchone()
+    if not grn:
+        raise HTTPException(status_code=404, detail="GRN not found")
+    grn = dict(grn)
+    if grn.get("received_by") != user["id"] and user["role"] != "manager":
+        raise HTTPException(status_code=403, detail="You can only delete your own goods receipt.")
+    now = datetime.now(timezone.utc).isoformat()
+    with conn:
+        conn.execute("UPDATE grns SET deleted_at = ? WHERE id = ?", (now, grn_id))
+        log_audit(
+            action="grn.delete",
+            entity_type="grn",
+            entity_id=grn_id,
+            actor_id=user["id"],
+            actor_email=user["email"],
+            before_data=grn,
+            after_data={"deleted_at": now},
+            ip=request.client.host if request.client else None,
+            conn=conn,
+            commit=False,
+        )
+    return {"status": "success", "message": "GRN moved to trash"}

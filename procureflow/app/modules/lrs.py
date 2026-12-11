@@ -41,13 +41,13 @@ def list_lrs(user: dict = Depends(get_current_user)):
     rows = conn.execute("""
         SELECT lr.id, lr.number, lr.purchase_order_id, lr.lr_date, lr.transporter_name,
                lr.transporter_contact, lr.payment_status, lr.payment_amount, lr.payment_date,
-               lr.payment_reference, lr.notes, lr.document_filename, lr.created_at, lr.updated_at,
+               lr.payment_reference, lr.notes, lr.document_filename, lr.created_by, lr.created_at, lr.updated_at,
                po.number AS po_number, po.status AS po_status,
                v.id AS vendor_id, v.name AS vendor_name
         FROM lrs lr
         JOIN purchase_orders po ON po.id = lr.purchase_order_id
         JOIN vendors v ON v.id = po.vendor_id
-        WHERE po.deleted_at IS NULL
+        WHERE po.deleted_at IS NULL AND lr.deleted_at IS NULL
         ORDER BY lr.created_at DESC
     """).fetchall()
     return [dict(row) for row in rows]
@@ -91,7 +91,7 @@ def create_lr(payload: LRCreate, request: Request, user: dict = Depends(get_curr
 def update_lr(lr_id: str, payload: LRUpdate, request: Request, user: dict = Depends(get_current_user)):
     require_receive_access(user)
     conn = get_connection()
-    existing = conn.execute("SELECT * FROM lrs WHERE id = ?", (lr_id,)).fetchone()
+    existing = conn.execute("SELECT * FROM lrs WHERE id = ? AND deleted_at IS NULL", (lr_id,)).fetchone()
     if not existing:
         raise HTTPException(status_code=404, detail="LR not found")
     changes = payload.model_dump(exclude_unset=True)
@@ -129,7 +129,7 @@ async def upload_lr_document(lr_id: str, file: UploadFile = File(...),
     conn = get_connection()
     safe_filename = re.sub(r"[^A-Za-z0-9._ -]", "_", (file.filename or "transport-document").replace("\\", "/").split("/")[-1])[:180]
     with conn:
-        result = conn.execute("UPDATE lrs SET document_filename = ?, document_data = ?, updated_at = ? WHERE id = ?",
+        result = conn.execute("UPDATE lrs SET document_filename = ?, document_data = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL",
                               (safe_filename or "transport-document", content,
                                datetime.now(timezone.utc).isoformat(), lr_id))
         if result.rowcount == 0:
@@ -141,7 +141,7 @@ async def upload_lr_document(lr_id: str, file: UploadFile = File(...),
 def download_lr_document(lr_id: str, user: dict = Depends(get_current_user)):
     require_receive_access(user)
     conn = get_connection()
-    row = conn.execute("SELECT document_filename, document_data FROM lrs WHERE id = ?", (lr_id,)).fetchone()
+    row = conn.execute("SELECT document_filename, document_data FROM lrs WHERE id = ? AND deleted_at IS NULL", (lr_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="LR not found")
     if not row["document_data"]:
@@ -151,3 +151,22 @@ def download_lr_document(lr_id: str, user: dict = Depends(get_current_user)):
     media_type = "application/pdf" if blob.startswith(b"%PDF-") else "image/jpeg" if blob.startswith(b"\xff\xd8\xff") else "image/png"
     return Response(content=blob, media_type=media_type,
                     headers={"Content-Disposition": f'attachment; filename="{filename}"', "X-Content-Type-Options": "nosniff"})
+
+
+@router.delete("/{lr_id}")
+def delete_lr(lr_id: str, request: Request, user: dict = Depends(get_current_user)):
+    require_receive_access(user)
+    conn = get_connection()
+    existing = conn.execute("SELECT * FROM lrs WHERE id = ? AND deleted_at IS NULL", (lr_id,)).fetchone()
+    if not existing:
+        raise HTTPException(status_code=404, detail="LR not found")
+    existing = dict(existing)
+    if existing.get("created_by") != user["id"] and user["role"] != "manager":
+        raise HTTPException(status_code=403, detail="You can only delete your own LR.")
+    now = datetime.now(timezone.utc).isoformat()
+    with conn:
+        conn.execute("UPDATE lrs SET deleted_at = ?, updated_at = ? WHERE id = ?", (now, now, lr_id))
+        log_audit(action="lr.delete", entity_type="lr", entity_id=lr_id, actor_id=user["id"],
+                  actor_email=user["email"], before_data=existing, after_data={"deleted_at": now},
+                  ip=request.client.host if request.client else None, conn=conn, commit=False)
+    return {"status": "success", "message": "LR moved to trash"}

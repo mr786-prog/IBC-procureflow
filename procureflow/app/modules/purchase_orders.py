@@ -114,7 +114,7 @@ def get_po(po_id: str, user: dict = Depends(get_current_user)):
                 line[key] = None
     
     # Associated GRNs
-    cursor.execute("SELECT * FROM grns WHERE purchase_order_id = ? ORDER BY received_date DESC", (po_id,))
+    cursor.execute("SELECT * FROM grns WHERE purchase_order_id = ? AND deleted_at IS NULL ORDER BY received_date DESC", (po_id,))
     po["grns"] = [dict(gr) for gr in cursor.fetchall()]
     return po
 

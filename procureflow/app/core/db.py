@@ -690,6 +690,7 @@ def _apply_schema_and_seed(conn, *, is_postgres: bool, should_seed: bool):
             document_filename TEXT,
             document_data BLOB,
             created_by TEXT NOT NULL,
+            deleted_at TEXT,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             UNIQUE(purchase_order_id, number),
@@ -702,6 +703,8 @@ def _apply_schema_and_seed(conn, *, is_postgres: bool, should_seed: bool):
             cursor.execute("ALTER TABLE lrs ADD COLUMN document_filename TEXT")
         if "document_data" not in lr_columns:
             cursor.execute("ALTER TABLE lrs ADD COLUMN document_data BLOB")
+        if "deleted_at" not in lr_columns:
+            cursor.execute("ALTER TABLE lrs ADD COLUMN deleted_at TEXT")
 
         # 15. PO Lines
         cursor.execute("""
@@ -746,12 +749,15 @@ def _apply_schema_and_seed(conn, *, is_postgres: bool, should_seed: bool):
             void_reason          TEXT,
             voided_by            TEXT,
             custom_values        TEXT DEFAULT '{}',
+            deleted_at           TEXT,
             created_at           TEXT NOT NULL,
             FOREIGN KEY (purchase_order_id) REFERENCES purchase_orders(id),
             FOREIGN KEY (received_by)       REFERENCES profiles(id),
             FOREIGN KEY (voided_by)         REFERENCES profiles(id)
         );
         """)
+        if "deleted_at" not in _table_columns(cursor, "grns"):
+            cursor.execute("ALTER TABLE grns ADD COLUMN deleted_at TEXT")
 
         # 17. GRN Lines
         cursor.execute("""
