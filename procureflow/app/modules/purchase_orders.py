@@ -55,11 +55,16 @@ def list_pos(
     query = """
     SELECT po.*, v.name as vendor_name, v.gstin as vendor_gstin,
            p.full_name as creator_name, app.full_name as approved_by_name,
-           (SELECT COUNT(*) FROM po_lines pl WHERE pl.purchase_order_id = po.id) as line_count
+           COALESCE(lc.line_count, 0) as line_count
     FROM purchase_orders po
     JOIN vendors v ON po.vendor_id = v.id
     JOIN profiles p ON po.created_by = p.id
     LEFT JOIN profiles app ON po.approved_by = app.id
+    LEFT JOIN (
+        SELECT purchase_order_id, COUNT(*) AS line_count
+        FROM po_lines
+        GROUP BY purchase_order_id
+    ) lc ON lc.purchase_order_id = po.id
     WHERE po.deleted_at IS NULL
     """
     params = []
@@ -113,13 +118,119 @@ def get_po(po_id: str, user: dict = Depends(get_current_user)):
     po["grns"] = [dict(gr) for gr in cursor.fetchall()]
     return po
 
+@router.delete("/{po_id}/lines/{line_id}")
+def delete_po_line(po_id: str, line_id: str, request: Request, user: dict = Depends(get_current_user)):
+    require_procure_access(user)
+    conn = get_connection()
+    cursor = conn.cursor()
+    po_row = cursor.execute("SELECT * FROM purchase_orders WHERE id = ? AND deleted_at IS NULL", (po_id,)).fetchone()
+    if not po_row:
+        raise HTTPException(status_code=404, detail="Purchase order not found")
+    po = dict(po_row)
+    if po.get("created_by") != user["id"] and user["role"] != "manager":
+        raise HTTPException(status_code=403, detail="You can only edit your own purchase order.")
+    if po["status"] != "draft":
+        raise HTTPException(status_code=400, detail="PO lines can only be removed while the PO is a draft.")
+    line = cursor.execute("SELECT * FROM po_lines WHERE id = ? AND purchase_order_id = ?", (line_id, po_id)).fetchone()
+    if not line:
+        raise HTTPException(status_code=404, detail="PO line not found")
+    line = dict(line)
+    if float(line.get("received_qty") or 0) > 0:
+        raise HTTPException(status_code=400, detail="Received lines cannot be deleted.")
+    line_count = cursor.execute("SELECT COUNT(*) FROM po_lines WHERE purchase_order_id = ?", (po_id,)).fetchone()[0]
+    if line_count <= 1:
+        raise HTTPException(status_code=400, detail="A purchase order must keep at least one line item.")
+
+    remaining = cursor.execute("""
+    SELECT COALESCE(SUM(line_subtotal), 0) AS subtotal,
+           COALESCE(SUM(tax_amount), 0) AS tax_total,
+           COALESCE(SUM(line_total), 0) AS grand_total
+    FROM po_lines WHERE purchase_order_id = ? AND id != ?
+    """, (po_id, line_id)).fetchone()
+    subtotal, tax_total, grand_total = float(remaining["subtotal"] or 0), float(remaining["tax_total"] or 0), float(remaining["grand_total"] or 0)
+    req_line_id = line.get("requisition_line_id")
+    requisition_id = po.get("source_requisition_id")
+    if req_line_id and not requisition_id:
+        req_line = cursor.execute("SELECT requisition_id FROM requisition_lines WHERE id = ?", (req_line_id,)).fetchone()
+        requisition_id = req_line["requisition_id"] if req_line else None
+
+    now = datetime.now(timezone.utc).isoformat()
+    with conn:
+        conn.execute("DELETE FROM po_lines WHERE id = ?", (line_id,))
+        conn.execute("""
+        UPDATE purchase_orders SET subtotal = ?, tax_total = ?, grand_total = ?, updated_at = ? WHERE id = ?
+        """, (subtotal, tax_total, grand_total, now, po_id))
+        if req_line_id:
+            conn.execute("UPDATE requisition_lines SET procure_status = 'open' WHERE id = ?", (req_line_id,))
+        if requisition_id:
+            open_lines = cursor.execute("""
+            SELECT COUNT(*) FROM requisition_lines
+            WHERE requisition_id = ? AND procure_status != 'ordered'
+            """, (requisition_id,)).fetchone()[0]
+            req_status = cursor.execute("SELECT status FROM requisitions WHERE id = ?", (requisition_id,)).fetchone()
+            if req_status and open_lines > 0 and req_status["status"] in {"approved", "in_progress", "converted"}:
+                conn.execute("UPDATE requisitions SET status = 'in_progress', updated_at = ? WHERE id = ?", (now, requisition_id))
+        log_audit(
+            action="purchase_order_line.delete",
+            entity_type="purchase_order",
+            entity_id=po_id,
+            actor_id=user["id"],
+            actor_email=user["email"],
+            before_data=line,
+            after_data={"deleted_line_id": line_id, "grand_total": grand_total},
+            ip=request.client.host if request.client else None,
+            conn=conn,
+            commit=False,
+        )
+    return {"status": "success", "message": "Line item deleted"}
+
+@router.delete("/{po_id}")
+def delete_po(po_id: str, request: Request, user: dict = Depends(get_current_user)):
+    require_procure_access(user)
+    conn = get_connection()
+    cursor = conn.cursor()
+    po_row = cursor.execute("SELECT * FROM purchase_orders WHERE id = ? AND deleted_at IS NULL", (po_id,)).fetchone()
+    if not po_row:
+        raise HTTPException(status_code=404, detail="Purchase order not found")
+    po = dict(po_row)
+    if po.get("created_by") != user["id"] and user["role"] != "manager":
+        raise HTTPException(status_code=403, detail="You can only delete your own purchase order.")
+    now = datetime.now(timezone.utc).isoformat()
+    with conn:
+        conn.execute("UPDATE purchase_orders SET deleted_at = ?, updated_at = ? WHERE id = ?", (now, now, po_id))
+        log_audit(
+            action="purchase_order.delete",
+            entity_type="purchase_order",
+            entity_id=po_id,
+            actor_id=user["id"],
+            actor_email=user["email"],
+            before_data=po,
+            after_data={"deleted_at": now},
+            ip=request.client.host if request.client else None,
+            conn=conn,
+            commit=False,
+        )
+    return {"status": "success", "message": "Purchase order moved to trash"}
+
 @router.post("")
 def create_po(payload: POCreate, request: Request, user: dict = Depends(get_current_user)):
     require_procure_access(user)
     if not payload.lines:
         raise HTTPException(status_code=422, detail="At least one line item is required.")
+    if payload.source_type not in {"requisition", "enquiry", "manual"}:
+        raise HTTPException(status_code=422, detail="Invalid purchase order source type.")
         
     conn = get_connection()
+    vendor = conn.execute("SELECT id FROM vendors WHERE id = ? AND active = 1", (payload.vendor_id,)).fetchone()
+    if not vendor:
+        raise HTTPException(status_code=422, detail="Selected vendor is invalid or inactive.")
+    if payload.source_requisition_id:
+        source_req = conn.execute(
+            "SELECT status FROM requisitions WHERE id = ? AND deleted_at IS NULL",
+            (payload.source_requisition_id,),
+        ).fetchone()
+        if not source_req or source_req["status"] not in {"approved", "in_progress"}:
+            raise HTTPException(status_code=400, detail="POs can only be sourced from approved, open requisitions.")
     po_id = f"po-{uuid.uuid4().hex[:8]}"
     number = generate_document_number("PO", conn)
     now = datetime.now(timezone.utc).isoformat()
@@ -128,6 +239,22 @@ def create_po(payload: POCreate, request: Request, user: dict = Depends(get_curr
     # Recalculate totals strictly on server
     subtotal = 0.0
     tax_total = 0.0
+    po_line_params = []
+    ordered_req_line_ids = set()
+    for line in payload.lines:
+        line_sub = round(line.quantity * line.rate, 2)
+        line_tax = round(line_sub * (line.tax_percent / 100.0), 2)
+        line_tot = round(line_sub + line_tax, 2)
+        subtotal += line_sub
+        tax_total += line_tax
+        po_line_params.append((
+            f"pol-{uuid.uuid4().hex[:8]}", po_id, line.requisition_line_id, line.item_id,
+            line.item_name, line.part_number, line.description, line.quantity, line.unit,
+            line.rate, line.tax_percent, line_sub, line_tax, line_tot
+        ))
+        if line.requisition_line_id:
+            ordered_req_line_ids.add(line.requisition_line_id)
+    approval_required = payload.approval_required if user["role"] != "manager" else False
     
     with conn:
         conn.execute("""
@@ -138,36 +265,22 @@ def create_po(payload: POCreate, request: Request, user: dict = Depends(get_curr
         ) VALUES (?, ?, 1, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?)
         """, (
             po_id, number, payload.vendor_id, payload.source_type,
-            payload.source_requisition_id, payload.source_enquiry_id, int(payload.approval_required),
+            payload.source_requisition_id, payload.source_enquiry_id, int(approval_required),
             order_date, payload.delivery_date, payload.payment_terms, payload.delivery_terms,
             payload.ship_to, payload.bill_to, user["id"], now, now
         ))
-        
-        for line in payload.lines:
-            line_sub = round(line.quantity * line.rate, 2)
-            line_tax = round(line_sub * (line.tax_percent / 100.0), 2)
-            line_tot = round(line_sub + line_tax, 2)
-            
-            subtotal += line_sub
-            tax_total += line_tax
-            
-            line_id = f"pol-{uuid.uuid4().hex[:8]}"
-            conn.execute("""
-            INSERT INTO po_lines (
-                id, purchase_order_id, requisition_line_id, item_id, item_name_snapshot,
-                part_number, description, quantity, unit, rate, tax_percent,
-                line_subtotal, tax_amount, line_total, received_qty
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.0)
-            """, (
-                line_id, po_id, line.requisition_line_id, line.item_id, line.item_name,
-                line.part_number, line.description, line.quantity, line.unit,
-                line.rate, line.tax_percent, line_sub, line_tax, line_tot
-            ))
-            
-            # If from requisition, mark PR line as ordered
-            if line.requisition_line_id:
-                conn.execute("UPDATE requisition_lines SET procure_status = 'ordered' WHERE id = ?", (line.requisition_line_id,))
-                
+        conn.executemany("""
+        INSERT INTO po_lines (
+            id, purchase_order_id, requisition_line_id, item_id, item_name_snapshot,
+            part_number, description, quantity, unit, rate, tax_percent,
+            line_subtotal, tax_amount, line_total, received_qty
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.0)
+        """, po_line_params)
+        if ordered_req_line_ids:
+            conn.executemany(
+                "UPDATE requisition_lines SET procure_status = 'ordered' WHERE id = ?",
+                [(line_id,) for line_id in ordered_req_line_ids],
+            )
         grand_total = round(subtotal + tax_total, 2)
         conn.execute("""
         UPDATE purchase_orders SET subtotal = ?, tax_total = ?, grand_total = ? WHERE id = ?
@@ -183,16 +296,17 @@ def create_po(payload: POCreate, request: Request, user: dict = Depends(get_curr
             remaining = cursor.fetchone()[0]
             if remaining == 0:
                 conn.execute("UPDATE requisitions SET status = 'converted', updated_at = ? WHERE id = ?", (now, payload.source_requisition_id))
-
-    log_audit(
-        action="purchase_order.create",
-        entity_type="purchase_order",
-        entity_id=po_id,
-        actor_id=user["id"],
-        actor_email=user["email"],
-        after_data={"number": number, "grand_total": grand_total},
-        ip=request.client.host if request.client else None
-    )
+        log_audit(
+            action="purchase_order.create",
+            entity_type="purchase_order",
+            entity_id=po_id,
+            actor_id=user["id"],
+            actor_email=user["email"],
+            after_data={"number": number, "grand_total": grand_total},
+            ip=request.client.host if request.client else None,
+            conn=conn,
+            commit=False,
+        )
 
     return {"status": "success", "id": po_id, "number": number}
 
@@ -201,7 +315,7 @@ def submit_po(po_id: str, request: Request, user: dict = Depends(get_current_use
     require_procure_access(user)
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM purchase_orders WHERE id = ?", (po_id,))
+    cursor.execute("SELECT * FROM purchase_orders WHERE id = ? AND deleted_at IS NULL", (po_id,))
     row = cursor.fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="PO not found")
@@ -210,29 +324,38 @@ def submit_po(po_id: str, request: Request, user: dict = Depends(get_current_use
         raise HTTPException(status_code=400, detail="Only draft POs can be submitted.")
         
     now = datetime.now(timezone.utc).isoformat()
+    new_status = "pending_approval" if po.get("approval_required", 1) else "approved"
     with conn:
         conn.execute("""
-        UPDATE purchase_orders SET status = ?, submitted_at = ?, updated_at = ?
+        UPDATE purchase_orders SET status = ?, submitted_at = ?, updated_at = ?,
+            approved_by = NULL, approved_at = NULL, approval_note = NULL
         WHERE id = ?
-        """, ("pending_approval" if po.get("approval_required", 1) else "approved", now, now, po_id))
+        """, (new_status, now, now, po_id))
         
         # Notify managers
-        cursor.execute("SELECT id FROM profiles WHERE role = 'manager' AND status = 'active'" if po.get("approval_required", 1) else "SELECT id FROM profiles WHERE 1 = 0")
-        for mgr in cursor.fetchall():
-            notif_id = f"notif-{uuid.uuid4().hex[:8]}"
-            conn.execute("""
-            INSERT INTO notifications (id, user_id, type, title, body, entity_type, entity_id, created_at)
-            VALUES (?, ?, 'po_pending', 'PO Pending Approval', ?, 'purchase_order', ?, ?)
-            """, (notif_id, mgr[0], f"PO {po['number']} awaits approval.", po_id, now))
-            
-    log_audit(
-        action="purchase_order.submit",
-        entity_type="purchase_order",
-        entity_id=po_id,
-        actor_id=user["id"],
-        actor_email=user["email"],
-        ip=request.client.host if request.client else None
-    )
+        if po.get("approval_required", 1):
+            managers = cursor.execute(
+                "SELECT id FROM profiles WHERE role = 'manager' AND status = 'active'"
+            ).fetchall()
+            if managers:
+                conn.executemany("""
+                INSERT INTO notifications (id, user_id, type, title, body, entity_type, entity_id, created_at)
+                VALUES (?, ?, 'po_pending', 'PO Pending Approval', ?, 'purchase_order', ?, ?)
+                """, [
+                    (f"notif-{uuid.uuid4().hex[:8]}", mgr[0], f"PO {po['number']} awaits approval.", po_id, now)
+                    for mgr in managers
+                ])
+        log_audit(
+            action="purchase_order.submit",
+            entity_type="purchase_order",
+            entity_id=po_id,
+            actor_id=user["id"],
+            actor_email=user["email"],
+            after_data={"status": new_status},
+            ip=request.client.host if request.client else None,
+            conn=conn,
+            commit=False,
+        )
     message = "PO submitted for approval" if po.get("approval_required", 1) else "PO submitted and approved without manager approval"
     return {"status": "success", "message": message}
 
@@ -241,7 +364,7 @@ def approve_po(po_id: str, payload: POApprovalAction, request: Request, user: di
     require_manager(user)
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM purchase_orders WHERE id = ?", (po_id,))
+    cursor.execute("SELECT * FROM purchase_orders WHERE id = ? AND deleted_at IS NULL", (po_id,))
     row = cursor.fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="PO not found")
@@ -261,29 +384,30 @@ def approve_po(po_id: str, payload: POApprovalAction, request: Request, user: di
         WHERE id = ?
         """, (user["id"], now, payload.note, now, po_id))
         
-        notif_id = f"notif-{uuid.uuid4().hex[:8]}"
         conn.execute("""
         INSERT INTO notifications (id, user_id, type, title, body, entity_type, entity_id, created_at)
         VALUES (?, ?, 'po_approved', 'PO Approved', ?, 'purchase_order', ?, ?)
-        """, (notif_id, po["created_by"], f"PO {po['number']} was approved by {user['full_name']}.", po_id, now))
-        
-    log_audit(
-        action="purchase_order.approve",
-        entity_type="purchase_order",
-        entity_id=po_id,
-        actor_id=user["id"],
-        actor_email=user["email"],
-        after_data={"approved_by": user["id"], "note": payload.note},
-        ip=request.client.host if request.client else None
-    )
+        """, (f"notif-{uuid.uuid4().hex[:8]}", po["created_by"], f"PO {po['number']} was approved by {user['full_name']}.", po_id, now))
+        log_audit(
+            action="purchase_order.approve",
+            entity_type="purchase_order",
+            entity_id=po_id,
+            actor_id=user["id"],
+            actor_email=user["email"],
+            before_data={"status": po["status"]},
+            after_data={"status": "approved", "approved_by": user["id"], "note": payload.note},
+            ip=request.client.host if request.client else None,
+            conn=conn,
+            commit=False,
+        )
     return {"status": "success", "message": "PO approved successfully"}
 
 @router.post("/{po_id}/send")
 def mark_po_sent(po_id: str, request: Request, user: dict = Depends(get_current_user)):
-    require_procure_access(user)
+    require_manager(user)
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT status FROM purchase_orders WHERE id = ?", (po_id,))
+    cursor.execute("SELECT status FROM purchase_orders WHERE id = ? AND deleted_at IS NULL", (po_id,))
     row = cursor.fetchone()
     if not row or row[0] != "approved":
         raise HTTPException(status_code=400, detail="Only approved POs can be marked as sent to vendor.")
@@ -291,25 +415,57 @@ def mark_po_sent(po_id: str, request: Request, user: dict = Depends(get_current_
     now = datetime.now(timezone.utc).isoformat()
     with conn:
         conn.execute("UPDATE purchase_orders SET status = 'sent', sent_at = ?, updated_at = ? WHERE id = ?", (now, now, po_id))
+        log_audit(
+            action="purchase_order.send",
+            entity_type="purchase_order",
+            entity_id=po_id,
+            actor_id=user["id"],
+            actor_email=user["email"],
+            before_data={"status": "approved"},
+            after_data={"status": "sent"},
+            ip=request.client.host if request.client else None,
+            conn=conn,
+            commit=False,
+        )
     return {"status": "success", "message": "PO marked as sent"}
 
 @router.post("/{po_id}/cancel")
 def cancel_po(po_id: str, payload: POCancelAction, request: Request, user: dict = Depends(get_current_user)):
     require_manager(user)
+    reason = payload.reason.strip()
+    if not reason:
+        raise HTTPException(status_code=422, detail="A cancellation reason is required.")
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT status, (SELECT SUM(received_qty) FROM po_lines WHERE purchase_order_id = ?) as total_rec FROM purchase_orders WHERE id = ?", (po_id, po_id))
+    cursor.execute("""
+        SELECT po.status, po.deleted_at, (SELECT SUM(received_qty) FROM po_lines WHERE purchase_order_id = po.id) as total_rec
+        FROM purchase_orders po WHERE po.id = ?
+    """, (po_id,))
     row = cursor.fetchone()
-    if not row:
+    if not row or row["deleted_at"] is not None:
         raise HTTPException(status_code=404, detail="PO not found")
         
-    status_val, total_rec = row[0], row[1] or 0.0
+    status_val, total_rec = row["status"], row["total_rec"] or 0.0
+    if status_val not in {"draft", "pending_approval", "approved", "sent", "rejected"}:
+        raise HTTPException(status_code=400, detail=f"Cannot cancel a PO in '{status_val}' state.")
     if total_rec > 0:
         raise HTTPException(status_code=400, detail="Cannot cancel a PO with posted receipts. Use Short-Close instead.")
         
     now = datetime.now(timezone.utc).isoformat()
     with conn:
-        conn.execute("UPDATE purchase_orders SET status = 'cancelled', cancel_reason = ?, updated_at = ? WHERE id = ?", (payload.reason, now, po_id))
+        conn.execute("UPDATE purchase_orders SET status = 'cancelled', cancel_reason = ?, updated_at = ? WHERE id = ?", (reason, now, po_id))
+        log_audit(
+            action="purchase_order.cancel",
+            entity_type="purchase_order",
+            entity_id=po_id,
+            actor_id=user["id"],
+            actor_email=user["email"],
+            before_data={"status": status_val},
+            after_data={"status": "cancelled", "reason": reason},
+            ip=request.client.host if request.client else None,
+            conn=conn,
+            commit=False,
+        )
     return {"status": "success", "message": "PO cancelled"}
 
 @router.get("/{po_id}/print", response_class=HTMLResponse)
@@ -327,7 +483,7 @@ def print_po_view(po_id: str, user: dict = Depends(get_current_user)):
     JOIN vendors v ON po.vendor_id = v.id
     JOIN profiles p ON po.created_by = p.id
     LEFT JOIN profiles app ON po.approved_by = app.id
-    WHERE po.id = ?
+    WHERE po.id = ? AND po.deleted_at IS NULL
     """, (po_id,))
     row = cursor.fetchone()
     if not row:

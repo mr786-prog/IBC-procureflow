@@ -183,6 +183,30 @@ def update_item(item_id: str, payload: ItemCreate, request: Request, user: dict 
         ))
     return {"status": "success", "message": "Item updated"}
 
+@router.delete("/items/{item_id}")
+def delete_item(item_id: str, request: Request, user: dict = Depends(get_current_user)):
+    require_manager(user)
+    conn = get_connection()
+    now = datetime.now(timezone.utc).isoformat()
+    with conn:
+        existing = conn.execute("SELECT id, sku, name, active FROM items WHERE id = ?", (item_id,)).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Item not found")
+        conn.execute("UPDATE items SET active = 0, updated_at = ? WHERE id = ?", (now, item_id))
+        log_audit(
+            action="item.delete",
+            entity_type="item",
+            entity_id=item_id,
+            actor_id=user["id"],
+            actor_email=user["email"],
+            before_data=dict(existing),
+            after_data={"active": 0},
+            ip=request.client.host if request.client else None,
+            conn=conn,
+            commit=False,
+        )
+    return {"status": "success", "message": "Item deactivated"}
+
 # --- Vendors ---
 class VendorCreate(BaseModel):
     name: str
@@ -262,3 +286,27 @@ def update_vendor(vendor_id: str, payload: VendorCreate, request: Request, user:
             payload.gstin, payload.state_code, payload.address, payload.default_payment_terms, now, vendor_id
         ))
     return {"status": "success", "message": "Vendor updated successfully"}
+
+@router.delete("/vendors/{vendor_id}")
+def delete_vendor(vendor_id: str, request: Request, user: dict = Depends(get_current_user)):
+    require_manager(user)
+    conn = get_connection()
+    now = datetime.now(timezone.utc).isoformat()
+    with conn:
+        existing = conn.execute("SELECT id, name, active FROM vendors WHERE id = ?", (vendor_id,)).fetchone()
+        if not existing:
+            raise HTTPException(status_code=404, detail="Vendor not found")
+        conn.execute("UPDATE vendors SET active = 0, updated_at = ? WHERE id = ?", (now, vendor_id))
+        log_audit(
+            action="vendor.delete",
+            entity_type="vendor",
+            entity_id=vendor_id,
+            actor_id=user["id"],
+            actor_email=user["email"],
+            before_data=dict(existing),
+            after_data={"active": 0},
+            ip=request.client.host if request.client else None,
+            conn=conn,
+            commit=False,
+        )
+    return {"status": "success", "message": "Vendor deactivated"}

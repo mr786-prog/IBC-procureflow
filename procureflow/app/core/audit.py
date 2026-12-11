@@ -5,15 +5,15 @@ Provides a single ``log_audit()`` helper that appends a row to the
 ``audit_log`` table.  The table is enforced as append-only by database
 triggers — no row can ever be updated or deleted.
 
-The function is intentionally fire-and-forget: it commits its own transaction
-and silently swallows errors so that an audit failure never prevents the main
-business operation from succeeding.
+The function is intentionally fire-and-forget: by default it commits its own
+transaction and silently swallows errors so that an audit failure never
+prevents the main business operation from succeeding. Callers inside a larger
+transaction can pass ``commit=False`` to include the audit row in that commit.
 """
 
 import json
-import sqlite3
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Optional
 
 from .db import get_connection
 
@@ -29,7 +29,8 @@ def log_audit(
     ip: Optional[str] = None,
     user_agent: Optional[str] = None,
     request_id: Optional[str] = None,
-    conn: Optional[sqlite3.Connection] = None,
+    conn: Optional[Any] = None,
+    commit: bool = True,
 ) -> None:
     """
     Append one row to the ``audit_log`` table.
@@ -62,6 +63,9 @@ def log_audit(
     conn:
         An existing open connection to reuse.  When ``None`` a new connection
         is opened and closed after the insert.
+    commit:
+        Whether to commit after inserting.  Set to ``False`` when the caller's
+        surrounding transaction should commit the audit row atomically.
     """
     now        = datetime.now(timezone.utc).isoformat()
     before_str = json.dumps(before_data) if before_data is not None else None
@@ -84,7 +88,8 @@ def log_audit(
                 before_str, after_str, ip, user_agent, request_id,
             ),
         )
-        conn.commit()
+        if commit:
+            conn.commit()
     except Exception:
         # Audit failures must not bubble up and break the caller
         pass

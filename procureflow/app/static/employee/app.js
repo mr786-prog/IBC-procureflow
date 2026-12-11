@@ -70,7 +70,8 @@ async function renderCurrentPage() {
     dashboard: "My Dashboard", "new-requisition": "Raise New Purchase Requisition",
     "my-requisitions": "My Requisitions History", enquiries: "Enquiries & Quotes",
     pos: "Purchase Orders", grns: "Goods Receipt Notes", lrs: "Lorry Receipts & Transport Payments",
-    catalogue: "Item Catalogue", notifications: "My Notifications", profile: "My Profile & Permissions"
+    catalogue: "Item Catalogue", notifications: "My Notifications", profile: "My Profile & Permissions",
+    trash: "Trash / Deleted Items"
   };
   title.textContent = titles[page] || "Loading";
   container.innerHTML = `
@@ -124,6 +125,10 @@ async function renderCurrentPage() {
         title.textContent = "My Profile & Permissions";
         await renderProfile(container);
         break;
+      case "trash":
+        title.textContent = "Trash / Deleted Items";
+        await renderEmployeeTrash(container);
+        break;
     }
     if (sequence !== pageRenderSequence) return;
     const exportEntity = { "my-requisitions": "requisitions", enquiries: "enquiries", pos: "purchase-orders", grns: "grns", lrs: "lrs", catalogue: "items" }[page];
@@ -139,13 +144,51 @@ async function renderEmployeeEnquiries(container) {
   const enquiries = await apiRequest("/api/v1/enquiries");
   container.innerHTML = `<div class="page-header"><div></div><button class="btn btn-primary" onclick="openEmployeeEnquiryModal()">+ Create Enquiry</button></div>
     <div class="card"><div class="table-responsive"><table class="table"><thead><tr><th>Number</th><th>Subject</th><th>Vendors</th><th>Status</th><th>Action</th></tr></thead><tbody>
-    ${enquiries.map(e => `<tr><td>${escapeHtml(e.number)}</td><td>${escapeHtml(e.subject)}</td><td>${e.vendor_count}</td><td>${renderStatusBadge(e.status)}</td><td>${e.status==='awarded'?`<button class="btn btn-primary btn-sm" onclick="employeeConvertEnquiryToPO('${e.id}', ${jsArg(e.number)})">Convert to PO</button>`:''}</td></tr>`).join("") || '<tr><td colspan="5">No enquiries yet.</td></tr>'}
+    ${enquiries.map(e => `<tr><td>${escapeHtml(e.number)}</td><td>${escapeHtml(e.subject)}</td><td>${e.vendor_count}</td><td>${renderStatusBadge(e.status)}</td><td><button class="btn btn-secondary btn-sm" onclick="viewEmployeeEnquiryDetail(${jsArg(e.id)})">View</button>${e.status==='awarded'?` <button class="btn btn-primary btn-sm" onclick="employeeConvertEnquiryToPO('${e.id}', ${jsArg(e.number)})">Convert to PO</button>`:''}${(e.created_by===currentUser.id || currentUser.role==='manager')?` <button class="btn btn-danger btn-sm" onclick="deleteEmployeeEnquiry(${jsArg(e.id)}, ${jsArg(e.number)})">Delete</button>`:''}</td></tr>`).join("") || '<tr><td colspan="5">No enquiries yet.</td></tr>'}
     </tbody></table></div></div>`;
 }
 
 window.employeeConvertEnquiryToPO = async function(enquiryId, number) {
+  const enq = await apiRequest(`/api/v1/enquiries/${enquiryId}`);
+  const awarded = enq.vendors.find(v=>v.vendor_id === enq.awarded_vendor_id);
+  const quotedLineIds = new Set((awarded?.quotes || []).map(q=>q.enquiry_line_id));
+  const complete = enq.lines.length > 0 && enq.lines.every(l=>quotedLineIds.has(l.id));
+  if (!awarded || !complete) { showToast('The awarded vendor needs a complete quote before this enquiry can become a PO. Ask procurement/manager to record it.', 'error'); return; }
   if(!confirm(`Convert awarded enquiry ${number} into a PO draft and submit it for approval?`)) return;
   try { const result=await apiRequest(`/api/v1/enquiries/${enquiryId}/convert-to-po`,{method:'POST',body:JSON.stringify({})}); await apiRequest(`/api/v1/purchase-orders/${result.id}/submit`,{method:'POST'}); showToast(`PO ${result.number} submitted for manager approval.`, 'success'); navigateTo('pos'); } catch(_) {}
+};
+
+window.viewEmployeeEnquiryDetail = async function(enquiryId) {
+  const enq = await apiRequest(`/api/v1/enquiries/${enquiryId}`);
+  openModal(`Enquiry ${enq.number}`, `
+    <p><strong>${escapeHtml(enq.subject)}</strong> ,  ${renderStatusBadge(enq.status)}</p>
+    <h4>Enquiry Lines</h4>
+    <div class="table-responsive" style="margin-top:8px;">
+      <table class="table"><thead><tr><th>Item</th><th>Qty</th><th>Unit</th><th>Action</th></tr></thead><tbody>
+        ${enq.lines.map(l=>`<tr><td><strong>${escapeHtml(l.item_name_snapshot)}</strong></td><td>${l.quantity}</td><td>${escapeHtml(l.unit)}</td><td>${['draft','sent'].includes(enq.status) && (enq.created_by===currentUser.id || currentUser.role==='manager') ? `<button class="btn btn-danger btn-sm" onclick="deleteEmployeeEnquiryLine(${jsArg(enq.id)}, ${jsArg(l.id)}, ${jsArg(l.item_name_snapshot)})">Delete</button>` : '-'}</td></tr>`).join('')}
+      </tbody></table>
+    </div>
+    <h4 style="margin-top:16px;">Invited Vendors</h4>
+    <ul>${enq.vendors.map(v=>`<li>${escapeHtml(v.vendor_name)} ,  ${v.quotes.length} quote line(s)</li>`).join('') || '<li>No vendors invited.</li>'}</ul>`);
+};
+
+window.deleteEmployeeEnquiryLine = async function(enquiryId, lineId, itemName) {
+  if (!confirm(`Delete line item "${itemName}" from this enquiry?`)) return;
+  try {
+    await apiRequest(`/api/v1/enquiries/${enquiryId}/lines/${lineId}`, { method: "DELETE" });
+    showToast("Line item deleted.", "success");
+    await viewEmployeeEnquiryDetail(enquiryId);
+    renderCurrentPage();
+  } catch (_) {}
+};
+
+window.deleteEmployeeEnquiry = async function(enquiryId, enquiryNumber) {
+  if (!confirm(`Delete enquiry ${enquiryNumber}? This cannot be undone.`)) return;
+  try {
+    await apiRequest(`/api/v1/enquiries/${enquiryId}`, { method: "DELETE" });
+    showToast("Enquiry deleted.", "success");
+    renderCurrentPage();
+  } catch (_) {}
 };
 
 window.openEmployeeEnquiryModal = async function(sourcePRId = "") {
@@ -172,7 +215,7 @@ async function renderEmployeePOs(container) {
   const pos = await apiRequest("/api/v1/purchase-orders");
   window.employeeLRPOs=pos.filter(p=>['approved','sent','part_received','received','closed'].includes(p.status));
   container.innerHTML = `<div class="page-header"><div></div><button class="btn btn-primary" onclick="openEmployeePOModal()">+ Create Purchase Order</button></div><div class="card"><div class="table-responsive"><table class="table"><thead><tr><th>Number</th><th>Vendor</th><th>Date</th><th>Status</th><th>Action</th></tr></thead><tbody>
-    ${pos.map(p => `<tr><td>${escapeHtml(p.number)}</td><td>${escapeHtml(p.vendor_name)}</td><td>${formatDate(p.order_date)}</td><td>${renderStatusBadge(p.status)}</td><td>${p.status === "draft" ? `<button class="btn btn-primary btn-sm" onclick="submitEmployeePO('${escapeHtml(p.id)}')">Submit</button>` : ""}${['approved','sent','part_received','received','closed'].includes(p.status)?` <button class="btn btn-secondary btn-sm" onclick="openEmployeeLRModal('${escapeHtml(p.id)}')">Attach LR</button>`:''}</td></tr>`).join("") || '<tr><td colspan="5">No purchase orders yet.</td></tr>'}</tbody></table></div></div>`;
+    ${pos.map(p => `<tr><td>${escapeHtml(p.number)}</td><td>${escapeHtml(p.vendor_name)}</td><td>${formatDate(p.order_date)}</td><td>${renderStatusBadge(p.status)}</td><td><button class="btn btn-secondary btn-sm" onclick="viewEmployeePODetail(${jsArg(p.id)})">View</button>${p.status === "draft" ? ` <button class="btn btn-primary btn-sm" onclick="submitEmployeePO('${escapeHtml(p.id)}')">Submit</button>` : ""}${['approved','sent','part_received','received','closed'].includes(p.status)?` <button class="btn btn-secondary btn-sm" onclick="openEmployeeLRModal('${escapeHtml(p.id)}')">Attach LR</button>`:''}${(p.created_by===currentUser.id || currentUser.role==='manager')?` <button class="btn btn-danger btn-sm" onclick="deleteEmployeePO(${jsArg(p.id)}, ${jsArg(p.number)})">Delete</button>`:''}</td></tr>`).join("") || '<tr><td colspan="5">No purchase orders yet.</td></tr>'}</tbody></table></div></div>`;
 }
 
 window.openEmployeePOModal = async function() {
@@ -181,7 +224,7 @@ window.openEmployeePOModal = async function() {
     <div class="form-group"><label class="form-label">Expected Delivery</label><input type="date" id="emp-po-date" class="form-input"></div></div>
     <div class="form-group"><label class="form-label">Item *</label><select id="emp-po-item" class="form-select" required>${items.map(i => `<option value="${escapeHtml(i.id)}" data-name="${escapeHtml(i.name)}" data-part="${escapeHtml(i.part_number||"")}" data-unit="${escapeHtml(i.unit)}">${escapeHtml(i.name)}</option>`).join("")}</select></div>
     <div class="form-grid-3"><div class="form-group"><label class="form-label">Quantity</label><input id="emp-po-qty" type="number" min="0.01" step="0.01" value="1" class="form-input" required></div><div class="form-group"><label class="form-label">Unit Rate</label><input id="emp-po-rate" type="number" min="0" step="0.01" value="0" class="form-input" required></div><div class="form-group"><label class="form-label">Tax %</label><input id="emp-po-tax" type="number" min="0" max="100" value="18" class="form-input" required></div></div>
-    <div class="form-group"><label class="form-label">Approval</label><label style="margin-right:16px"><input type="radio" name="emp-po-approval" value="true" checked> Manager approval required</label><label><input type="radio" name="emp-po-approval" value="false"> Manager approval not required</label></div>
+    <div class="form-group"><label class="form-label">Approval</label><label style="margin-right:16px"><input type="radio" name="emp-po-approval" value="true" checked> Ask manager for approval</label><label><input type="radio" name="emp-po-approval" value="false"> No approval required</label></div>
     <div style="display:flex;justify-content:flex-end;gap:8px"><button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button><button class="btn btn-primary">Create PO</button></div></form>`);
   document.getElementById("emp-po-form").addEventListener("submit", async e => {e.preventDefault(); const item=document.getElementById("emp-po-item").selectedOptions[0];
     try { const result=await apiRequest("/api/v1/purchase-orders",{method:"POST",body:JSON.stringify({vendor_id:document.getElementById("emp-po-vendor").value,delivery_date:document.getElementById("emp-po-date").value||null,approval_required:document.querySelector('input[name="emp-po-approval"]:checked').value==="true",lines:[{item_id:item.value,item_name:item.dataset.name,part_number:item.dataset.part,quantity:Number(document.getElementById("emp-po-qty").value),unit:item.dataset.unit,rate:Number(document.getElementById("emp-po-rate").value),tax_percent:Number(document.getElementById("emp-po-tax").value)}]})});
@@ -190,9 +233,44 @@ window.openEmployeePOModal = async function() {
 };
 window.submitEmployeePO = async id => { try {await apiRequest(`/api/v1/purchase-orders/${id}/submit`,{method:"POST"});showToast("Purchase order submitted.","success");renderCurrentPage();}catch(_){} };
 
+window.viewEmployeePODetail = async function(poId) {
+  const po = await apiRequest(`/api/v1/purchase-orders/${poId}`);
+  openModal(`Purchase Order ${po.number}`, `
+    <div style="margin-bottom:14px;">
+      <div style="display:flex;justify-content:space-between;"><div><strong>Vendor:</strong> ${escapeHtml(po.vendor_name)}</div><div><strong>Status:</strong> ${renderStatusBadge(po.status)}</div></div>
+      <div style="margin-top:6px;"><strong>Order Date:</strong> ${formatDate(po.order_date)} ,  <strong>Delivery:</strong> ${formatDate(po.delivery_date)}</div>
+    </div>
+    <h4>Line Items</h4>
+    <div class="table-responsive" style="margin-top:8px;">
+      <table class="table"><thead><tr><th>Item</th><th>Qty</th><th>Received</th><th>Action</th></tr></thead><tbody>
+        ${po.lines.map(l=>`<tr><td><strong>${escapeHtml(l.item_name_snapshot)}</strong></td><td>${l.quantity} ${escapeHtml(l.unit)}</td><td>${l.received_qty} ${escapeHtml(l.unit)}</td><td>${po.status==='draft' && (po.created_by===currentUser.id || currentUser.role==='manager') ? `<button class="btn btn-danger btn-sm" onclick="deleteEmployeePOLine(${jsArg(po.id)}, ${jsArg(l.id)}, ${jsArg(l.item_name_snapshot)})">Delete</button>` : '-'}</td></tr>`).join('')}
+      </tbody></table>
+    </div>`);
+};
+
+window.deleteEmployeePOLine = async function(poId, lineId, itemName) {
+  if (!confirm(`Delete line item "${itemName}" from this purchase order?`)) return;
+  try {
+    await apiRequest(`/api/v1/purchase-orders/${poId}/lines/${lineId}`, { method: "DELETE" });
+    showToast("Line item deleted.", "success");
+    await viewEmployeePODetail(poId);
+    renderCurrentPage();
+  } catch (_) {}
+};
+
+window.deleteEmployeePO = async function(poId, poNumber) {
+  if (!confirm(`Delete purchase order ${poNumber}? This cannot be undone.`)) return;
+  try {
+    await apiRequest(`/api/v1/purchase-orders/${poId}`, { method: "DELETE" });
+    showToast("Purchase order deleted.", "success");
+    renderCurrentPage();
+  } catch (_) {}
+};
+
 async function renderEmployeeGRNs(container) {
   const [grns,lrs]=await Promise.all([apiRequest("/api/v1/grns"),apiRequest("/api/v1/lrs")]);
-  container.innerHTML=`<div class="page-header"><button class="btn btn-secondary" onclick="navigateTo('lrs')">Manage LRs & payments</button><button class="btn btn-primary" onclick="openEmployeeGRNModal()">+ Post GRN</button></div><div class="card"><div class="table-responsive"><table class="table"><thead><tr><th>GRN</th><th>PO</th><th>Vendor</th><th>Date</th><th>Status</th><th>Transport LRs</th></tr></thead><tbody>${grns.map(g=>{const attached=lrs.filter(lr=>lr.purchase_order_id===g.purchase_order_id);return `<tr><td>${escapeHtml(g.number)}</td><td>${escapeHtml(g.po_number)}</td><td>${escapeHtml(g.vendor_name)}</td><td>${formatDate(g.received_date)}</td><td>${renderStatusBadge(g.status)}</td><td>${attached.map(lr=>`<div><strong>${escapeHtml(lr.number)}</strong>${lr.document_filename?` ,  <a href="/api/v1/lrs/${lr.id}/document">Document</a>`:''}</div>`).join('')||'<span style="color:#64748b;">None attached</span>'}<br><button class="btn btn-secondary btn-sm" onclick="openEmployeeLRModal('${g.purchase_order_id}')">+ Attach LR</button></td></tr>`}).join("")||'<tr><td colspan="6">No goods receipts yet.</td></tr>'}</tbody></table></div></div>`;
+  const lrsByPo=lrs.reduce((map,lr)=>{(map[lr.purchase_order_id]||=[]).push(lr);return map;},{});
+  container.innerHTML=`<div class="page-header"><button class="btn btn-secondary" onclick="navigateTo('lrs')">Manage LRs & payments</button><button class="btn btn-primary" onclick="openEmployeeGRNModal()">+ Post GRN</button></div><div class="card"><div class="table-responsive"><table class="table"><thead><tr><th>GRN</th><th>PO</th><th>Vendor</th><th>Date</th><th>Status</th><th>Transport LRs</th></tr></thead><tbody>${grns.map(g=>{const attached=lrsByPo[g.purchase_order_id]||[];return `<tr><td>${escapeHtml(g.number)}</td><td>${escapeHtml(g.po_number)}</td><td>${escapeHtml(g.vendor_name)}</td><td>${formatDate(g.received_date)}</td><td>${renderStatusBadge(g.status)}</td><td>${attached.map(lr=>`<div><strong>${escapeHtml(lr.number)}</strong>${lr.document_filename?` ,  <a href="/api/v1/lrs/${lr.id}/document">Document</a>`:''}</div>`).join('')||'<span style="color:#64748b;">None attached</span>'}<br><button class="btn btn-secondary btn-sm" onclick="openEmployeeLRModal('${g.purchase_order_id}')">+ Attach LR</button></td></tr>`}).join("")||'<tr><td colspan="6">No goods receipts yet.</td></tr>'}</tbody></table></div></div>`;
 }
 
 async function renderEmployeeLRs(container) {
@@ -593,6 +671,7 @@ async function renderMyRequisitions(container) {
                   ${currentUser.can_procure && ['approved','in_progress'].includes(r.status) ? `<button class="btn btn-primary btn-sm" onclick="openEmployeeEnquiryModal(${jsArg(r.id)})">Create Enquiry</button>` : ''}
                   ${r.status === 'draft' ? `<button class="btn btn-primary btn-sm" onclick="submitDraftPR(${jsArg(r.id)})">Submit</button>` : ''}
                   ${['draft', 'submitted'].includes(r.status) ? `<button class="btn btn-danger btn-sm" onclick="cancelMyPR(${jsArg(r.id)})">Cancel</button>` : ''}
+                  ${(r.requested_by===currentUser.id || currentUser.role==='manager') ? `<button class="btn btn-danger btn-sm" onclick="deleteMyPR(${jsArg(r.id)}, ${jsArg(r.number)})">Delete</button>` : ''}
                 </td>
               </tr>
             `).join("")}
@@ -624,6 +703,15 @@ window.cancelMyPR = async function(prId) {
   }
 };
 
+window.deleteMyPR = async function(prId, prNumber) {
+  if (!confirm(`Delete requisition ${prNumber}? This cannot be undone.`)) return;
+  try {
+    await apiRequest(`/api/v1/requisitions/${prId}`, { method: "DELETE" });
+    showToast("Requisition deleted.", "success");
+    renderCurrentPage();
+  } catch (_) {}
+};
+
 window.viewMyPRDetail = async function(prId) {
   const pr = await apiRequest(`/api/v1/requisitions/${prId}`);
   openModal(`Requisition ${pr.number}`, `
@@ -646,6 +734,7 @@ window.viewMyPRDetail = async function(prId) {
             <th>Quantity</th>
             <th>Unit</th>
             <th>Procurement Status</th>
+            <th>Action</th>
           </tr>
         </thead>
         <tbody>
@@ -656,12 +745,23 @@ window.viewMyPRDetail = async function(prId) {
               <td>${l.quantity}</td>
               <td>${escapeHtml(l.unit)}</td>
               <td>${renderStatusBadge(l.procure_status)}</td>
+              <td>${['draft','rejected'].includes(pr.status) && (pr.requested_by===currentUser.id || currentUser.role==='manager') ? `<button class="btn btn-danger btn-sm" onclick="deleteMyPRLine(${jsArg(pr.id)}, ${jsArg(l.id)}, ${jsArg(l.item_name_snapshot)})">Delete</button>` : '-'}</td>
             </tr>
           `).join("")}
         </tbody>
       </table>
     </div>
   `);
+};
+
+window.deleteMyPRLine = async function(prId, lineId, itemName) {
+  if (!confirm(`Delete line item "${itemName}" from this requisition?`)) return;
+  try {
+    await apiRequest(`/api/v1/requisitions/${prId}/lines/${lineId}`, { method: "DELETE" });
+    showToast("Line item deleted.", "success");
+    await viewMyPRDetail(prId);
+    renderCurrentPage();
+  } catch (_) {}
 };
 
 // 4. ITEM CATALOGUE
@@ -755,6 +855,40 @@ window.markAllNotificationsRead = async function() {
   await apiRequest("/api/v1/notifications/read-all", { method: "POST" });
   showToast("All notifications marked as read", "success");
   renderCurrentPage();
+};
+
+// 5b. TRASH / DELETED ITEMS
+async function renderEmployeeTrash(container) {
+  const data = await apiRequest("/api/v1/trash");
+  const actionBtn = (type, id) => `<button class="btn btn-secondary btn-sm" onclick="restoreEmployeeTrashItem(${jsArg(type)}, ${jsArg(id)})">Restore</button>`;
+  container.innerHTML = `
+    <div class="page-header"><div><p style="margin:0;color:#64748b;">Your deleted documents are kept for ${data.retention_days || 15} days, then permanently removed.</p></div></div>
+    <div class="card" style="margin-bottom:16px;">
+      <h4>Requisitions</h4>
+      <div class="table-responsive"><table class="table"><thead><tr><th>Number</th><th>Purpose</th><th>Status</th><th>Deleted At</th><th>Action</th></tr></thead><tbody>
+        ${data.requisitions.length ? data.requisitions.map(r=>`<tr><td><strong>${escapeHtml(r.number)}</strong></td><td>${escapeHtml(r.purpose)}</td><td>${renderStatusBadge(r.status)}</td><td>${formatDate(r.deleted_at)}</td><td>${actionBtn('requisition', r.id)}</td></tr>`).join('') : '<tr><td colspan="5" style="text-align:center;color:#64748b;">No deleted requisitions.</td></tr>'}
+      </tbody></table></div>
+    </div>
+    <div class="card" style="margin-bottom:16px;">
+      <h4>Enquiries</h4>
+      <div class="table-responsive"><table class="table"><thead><tr><th>Number</th><th>Subject</th><th>Status</th><th>Deleted At</th><th>Action</th></tr></thead><tbody>
+        ${data.enquiries.length ? data.enquiries.map(e=>`<tr><td><strong>${escapeHtml(e.number)}</strong></td><td>${escapeHtml(e.subject)}</td><td>${renderStatusBadge(e.status)}</td><td>${formatDate(e.deleted_at)}</td><td>${actionBtn('enquiry', e.id)}</td></tr>`).join('') : '<tr><td colspan="5" style="text-align:center;color:#64748b;">No deleted enquiries.</td></tr>'}
+      </tbody></table></div>
+    </div>
+    <div class="card">
+      <h4>Purchase Orders</h4>
+      <div class="table-responsive"><table class="table"><thead><tr><th>Number</th><th>Status</th><th>Order Date</th><th>Deleted At</th><th>Action</th></tr></thead><tbody>
+        ${data.purchase_orders.length ? data.purchase_orders.map(p=>`<tr><td><strong>${escapeHtml(p.number)}</strong></td><td>${renderStatusBadge(p.status)}</td><td>${formatDate(p.order_date)}</td><td>${formatDate(p.deleted_at)}</td><td>${actionBtn('purchase_order', p.id)}</td></tr>`).join('') : '<tr><td colspan="5" style="text-align:center;color:#64748b;">No deleted purchase orders.</td></tr>'}
+      </tbody></table></div>
+    </div>`;
+}
+
+window.restoreEmployeeTrashItem = async function(docType, docId) {
+  try {
+    await apiRequest(`/api/v1/trash/${docType}/${docId}/restore`, { method: "POST" });
+    showToast("Document restored.", "success");
+    renderCurrentPage();
+  } catch (_) {}
 };
 
 // 6. PROFILE

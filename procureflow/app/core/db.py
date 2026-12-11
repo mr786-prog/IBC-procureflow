@@ -565,6 +565,7 @@ def _apply_schema_and_seed(conn, *, is_postgres: bool, should_seed: bool):
             created_by        TEXT NOT NULL,
             version           INTEGER NOT NULL DEFAULT 1,
             custom_values     TEXT DEFAULT '{}',
+            deleted_at        TEXT,
             created_at        TEXT NOT NULL,
             updated_at        TEXT NOT NULL,
             FOREIGN KEY (requisition_id)    REFERENCES requisitions(id),
@@ -572,6 +573,8 @@ def _apply_schema_and_seed(conn, *, is_postgres: bool, should_seed: bool):
             FOREIGN KEY (created_by)        REFERENCES profiles(id)
         );
         """)
+        if "deleted_at" not in _table_columns(cursor, "enquiries"):
+            cursor.execute("ALTER TABLE enquiries ADD COLUMN deleted_at TEXT")
 
         # 11. Enquiry Lines
         cursor.execute("""
@@ -856,7 +859,17 @@ def _apply_schema_and_seed(conn, *, is_postgres: bool, should_seed: bool):
             "CREATE INDEX IF NOT EXISTS idx_grn_lines_grn_id ON grn_lines(grn_id)",
             "CREATE INDEX IF NOT EXISTS idx_lrs_po_id_created ON lrs(purchase_order_id, created_at DESC)",
             "CREATE INDEX IF NOT EXISTS idx_notifications_user_created ON notifications(user_id, created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_notifications_user_unread ON notifications(user_id, created_at DESC) WHERE read_at IS NULL",
             "CREATE INDEX IF NOT EXISTS idx_audit_log_occurred ON audit_log(occurred_at DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_profiles_email_lower ON profiles(lower(email))",
+            "CREATE INDEX IF NOT EXISTS idx_items_lower_name ON items(lower(name))",
+            "CREATE INDEX IF NOT EXISTS idx_items_lower_sku ON items(lower(sku))",
+            "CREATE INDEX IF NOT EXISTS idx_requisitions_active_requested_by ON requisitions(requested_by, created_at DESC) WHERE deleted_at IS NULL",
+            "CREATE INDEX IF NOT EXISTS idx_requisitions_active_status_created ON requisitions(status, created_at DESC) WHERE deleted_at IS NULL",
+            "CREATE INDEX IF NOT EXISTS idx_purchase_orders_active_status_created ON purchase_orders(status, created_at DESC) WHERE deleted_at IS NULL",
+            "CREATE INDEX IF NOT EXISTS idx_enquiries_status_created ON enquiries(status, created_at DESC)",
+            "CREATE INDEX IF NOT EXISTS idx_quote_lines_ev_line ON quote_lines(enquiry_vendor_id, enquiry_line_id)",
+            "CREATE INDEX IF NOT EXISTS idx_grn_lines_po_line_id ON grn_lines(po_line_id)",
         )
         for idx_sql in index_statements:
             cursor.execute(idx_sql)

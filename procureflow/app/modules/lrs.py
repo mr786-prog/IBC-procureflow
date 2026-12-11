@@ -77,13 +77,13 @@ def create_lr(payload: LRCreate, request: Request, user: dict = Depends(get_curr
                 (lr_id, number, payload.purchase_order_id, payload.lr_date,
                  payload.transporter_name, payload.transporter_contact, payload.notes,
                  user["id"], now, now))
+            log_audit(action="lr.create", entity_type="lr", entity_id=lr_id, actor_id=user["id"],
+                      actor_email=user["email"], after_data={"number": number, "po": po["number"]},
+                      ip=request.client.host if request.client else None, conn=conn, commit=False)
     except Exception as exc:
         if "UNIQUE" in str(exc):
             raise HTTPException(status_code=409, detail="This LR number is already attached to this PO.")
         raise
-    log_audit(action="lr.create", entity_type="lr", entity_id=lr_id, actor_id=user["id"],
-              actor_email=user["email"], after_data={"number": number, "po": po["number"]},
-              ip=request.client.host if request.client else None)
     return {"status": "success", "id": lr_id}
 
 
@@ -104,9 +104,9 @@ def update_lr(lr_id: str, payload: LRUpdate, request: Request, user: dict = Depe
     with conn:
         conn.execute(f"UPDATE lrs SET {columns}, updated_at = ? WHERE id = ?",
                      (*changes.values(), now, lr_id))
-    log_audit(action="lr.update", entity_type="lr", entity_id=lr_id, actor_id=user["id"],
-              actor_email=user["email"], before_data={k: existing[k] for k in existing.keys() if k != "document_data"}, after_data=changes,
-              ip=request.client.host if request.client else None)
+        log_audit(action="lr.update", entity_type="lr", entity_id=lr_id, actor_id=user["id"],
+                  actor_email=user["email"], before_data={k: existing[k] for k in existing.keys() if k != "document_data"}, after_data=changes,
+                  ip=request.client.host if request.client else None, conn=conn, commit=False)
     return {"status": "success"}
 
 

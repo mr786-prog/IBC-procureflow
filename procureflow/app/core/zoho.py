@@ -276,7 +276,15 @@ def _run_zoho_vendor_sync(job_id: str) -> None:
                     _save_setting(conn, "zoho_access_token", "")
                     token = _access_token(conn)
                     response = requests.get(f"{settings.ZOHO_API_BASE_URL}/contacts", headers={"Authorization": f"Zoho-oauthtoken {token}"}, params={"organization_id": settings.ZOHO_ORGANIZATION_ID, "page": page + 1, "per_page": 200, "contact_type": "vendor"}, timeout=30)
-                response.raise_for_status()
+                if not response.ok:
+                    try:
+                        error_body = response.json()
+                        reason = error_body.get("message") or error_body.get("code")
+                    except ValueError:
+                        reason = None
+                    if reason and "scope" in str(reason).lower():
+                        raise RuntimeError(f"Zoho denied vendor access ({response.status_code}: {reason}). Reconnect Zoho and approve the Contacts read permission.")
+                    raise RuntimeError(f"Zoho Books vendor request failed ({response.status_code}){': ' + str(reason) if reason else ''}.")
                 body = response.json()
                 if body.get("code", 0) not in (0, "0"):
                     raise RuntimeError(body.get("message", "Zoho contact sync failed"))
@@ -308,6 +316,7 @@ def _run_zoho_vendor_sync(job_id: str) -> None:
             conn.close()
         result = {"state": "complete", "created": created, "updated": updated, "processed": processed}
     except Exception as exc:
+        _logger.warning("Zoho Books vendor sync failed: %s", exc)
         result = {"state": "failed", "error": str(exc)}
     with _ZOHO_VENDOR_JOB_LOCK:
         if _ZOHO_VENDOR_JOB_STATUS.get("job_id") == job_id:

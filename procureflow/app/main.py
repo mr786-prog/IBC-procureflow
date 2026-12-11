@@ -32,6 +32,7 @@ from .modules.settings     import router as settings_router
 from .modules.notifications import router as notif_router
 from .modules.audit        import router as audit_router
 from .modules.exports      import router as exports_router
+from .modules.trash        import router as trash_router, purge_deleted_documents
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -124,6 +125,7 @@ async def security_middleware(request: Request, call_next):
 def on_startup():
     """Initialise the database schema and seed reference data on first run."""
     init_db()
+    purge_deleted_documents()
 
 
 # ── API routers ────────────────────────────────────────────────────────────────
@@ -140,6 +142,7 @@ app.include_router(settings_router)
 app.include_router(notif_router)
 app.include_router(audit_router)
 app.include_router(exports_router)
+app.include_router(trash_router)
 
 
 # ── Static files ───────────────────────────────────────────────────────────────

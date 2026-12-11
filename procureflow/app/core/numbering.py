@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-import sqlite3
+from typing import Any
 from .db import get_connection
 
 def get_financial_year(dt: datetime = None) -> str:
@@ -12,13 +12,17 @@ def get_financial_year(dt: datetime = None) -> str:
     else:
         return f"{year - 1}-{str(year)[-2:]}"
 
-def generate_document_number(doc_type: str, conn: sqlite3.Connection = None) -> str:
+def generate_document_number(doc_type: str, conn: Any = None) -> str:
     """
     Format examples:
     - PR:  IBC/PR/2026-27/00001
     - ENQ: IBC/ENQ/2026-27/00001
     - PO:  IBC/PO/2026-27/00001
     - GRN: IBC/GRN/2026-27/00001
+
+    When a connection is supplied, the sequence increment joins the caller's
+    transaction and is committed by the caller. A connection created here is
+    committed and closed before returning.
     """
     fy_label = get_financial_year()
     close_conn = False
@@ -32,13 +36,14 @@ def generate_document_number(doc_type: str, conn: sqlite3.Connection = None) -> 
         INSERT INTO document_sequences (doc_type, fy_label, last_number)
         VALUES (?, ?, 1)
         ON CONFLICT(doc_type, fy_label) DO UPDATE SET
-            last_number = last_number + 1
-        RETURNING last_number;
+            last_number = document_sequences.last_number + 1
+        RETURNING document_sequences.last_number;
         """, (doc_type.upper(), fy_label))
         
         row = cursor.fetchone()
         next_val = row[0] if row else 1
-        conn.commit()
+        if close_conn:
+            conn.commit()
         
         return f"IBC/{doc_type.upper()}/{fy_label}/{next_val:05d}"
     finally:

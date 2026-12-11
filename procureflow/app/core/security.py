@@ -123,14 +123,17 @@ def create_session(user_id: str, role: str) -> tuple[str, str]:
     now_iso    = now.isoformat()
 
     conn = get_connection()
-    with conn:
-        conn.execute(
-            """
-            INSERT INTO sessions (token, user_id, csrf_token, expires_at, created_at, last_activity)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (hash_session_token(token), user_id, csrf_token, expires_at, now_iso, now_iso),
-        )
+    try:
+        with conn:
+            conn.execute(
+                """
+                INSERT INTO sessions (token, user_id, csrf_token, expires_at, created_at, last_activity)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (hash_session_token(token), user_id, csrf_token, expires_at, now_iso, now_iso),
+            )
+    finally:
+        conn.close()
 
     return token, csrf_token
 

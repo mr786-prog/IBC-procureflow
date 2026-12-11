@@ -97,7 +97,7 @@ def post_grn(payload: GRNCreate, request: Request, user: dict = Depends(get_curr
     if not po_row:
         raise HTTPException(status_code=404, detail="Purchase order not found")
         
-    po_status, po_number = po_row[0], po_row[1]
+    po_status, po_number = po_row["status"], po_row["number"]
     if po_status not in ("approved", "sent", "part_received"):
         raise HTTPException(status_code=400, detail=f"Cannot post GRN against PO with status '{po_status}'.")
         
@@ -105,6 +105,40 @@ def post_grn(payload: GRNCreate, request: Request, user: dict = Depends(get_curr
     cursor.execute("SELECT value FROM app_settings WHERE key = 'grn_tolerance_percent'")
     tol_row = cursor.fetchone()
     tolerance_pct = float(tol_row[0]) if tol_row else 0.0
+    po_lines = {
+        row["id"]: row
+        for row in cursor.execute(
+            "SELECT id, quantity, received_qty FROM po_lines WHERE purchase_order_id = ?",
+            (payload.purchase_order_id,),
+        ).fetchall()
+    }
+
+    grn_line_params = []
+    accepted_by_line = {}
+    for line in payload.lines:
+        # Rule: accepted + rejected = received
+        if round(line.accepted_qty + line.rejected_qty, 3) != round(line.received_qty, 3):
+            raise HTTPException(
+                status_code=422,
+                detail=f"Line validation error: Accepted ({line.accepted_qty}) + Rejected ({line.rejected_qty}) must equal Received ({line.received_qty})."
+            )
+        pol_row = po_lines.get(line.po_line_id)
+        if not pol_row:
+            raise HTTPException(status_code=422, detail="Each receipt line must belong to the selected purchase order.")
+        accepted_by_line[line.po_line_id] = accepted_by_line.get(line.po_line_id, 0.0) + line.accepted_qty
+        grn_line_params.append((
+            f"grnl-{uuid.uuid4().hex[:8]}", line.po_line_id, line.received_qty,
+            line.accepted_qty, line.rejected_qty, line.rejection_reason
+        ))
+
+    for po_line_id, accepted_qty in accepted_by_line.items():
+        pol_row = po_lines[po_line_id]
+        max_allowed = pol_row["quantity"] * (1.0 + (tolerance_pct / 100.0))
+        if pol_row["received_qty"] + accepted_qty > max_allowed:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Over-receipt rejected: Cumulative accepted quantity exceeds allowed order maximum ({max_allowed})."
+            )
     
     grn_id = f"grn-{uuid.uuid4().hex[:8]}"
     number = generate_document_number("GRN", conn)
@@ -123,64 +157,35 @@ def post_grn(payload: GRNCreate, request: Request, user: dict = Depends(get_curr
             payload.supplier_invoice_no, payload.supplier_invoice_date,
             payload.remarks, now
         ))
+        conn.executemany("""
+        INSERT INTO grn_lines (
+            id, grn_id, po_line_id, received_qty, accepted_qty, rejected_qty, rejection_reason
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        """, [(params[0], grn_id, *params[1:]) for params in grn_line_params])
+        conn.executemany(
+            "UPDATE po_lines SET received_qty = received_qty + ? WHERE id = ?",
+            [(qty, po_line_id) for po_line_id, qty in accepted_by_line.items()],
+        )
         
-        for line in payload.lines:
-            # Rule: accepted + rejected = received
-            if round(line.accepted_qty + line.rejected_qty, 3) != round(line.received_qty, 3):
-                raise HTTPException(
-                    status_code=422,
-                    detail=f"Line validation error: Accepted ({line.accepted_qty}) + Rejected ({line.rejected_qty}) must equal Received ({line.received_qty})."
-                )
-                
-            cursor.execute("SELECT quantity, received_qty, purchase_order_id FROM po_lines WHERE id = ?", (line.po_line_id,))
-            pol_row = cursor.fetchone()
-            if not pol_row:
-                raise HTTPException(status_code=404, detail=f"PO line {line.po_line_id} not found.")
-                
-            ordered_qty, current_rec, line_po_id = pol_row[0], pol_row[1], pol_row[2]
-            if line_po_id != payload.purchase_order_id:
-                raise HTTPException(status_code=422, detail="Each receipt line must belong to the selected purchase order.")
-            max_allowed = ordered_qty * (1.0 + (tolerance_pct / 100.0))
-            if current_rec + line.accepted_qty > max_allowed:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Over-receipt rejected: Cumulative accepted quantity ({current_rec + line.accepted_qty}) exceeds allowed order maximum ({max_allowed})."
-                )
-                
-            gl_id = f"grnl-{uuid.uuid4().hex[:8]}"
-            conn.execute("""
-            INSERT INTO grn_lines (
-                id, grn_id, po_line_id, received_qty, accepted_qty, rejected_qty, rejection_reason
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
-            """, (
-                gl_id, grn_id, line.po_line_id, line.received_qty,
-                line.accepted_qty, line.rejected_qty, line.rejection_reason
-            ))
-            
-            # Update PO line accepted/received quantity
-            conn.execute("""
-            UPDATE po_lines SET received_qty = received_qty + ? WHERE id = ?
-            """, (line.accepted_qty, line.po_line_id))
-            
         # Re-evaluate PO status
-        cursor.execute("""
-        SELECT SUM(quantity), SUM(received_qty) FROM po_lines WHERE purchase_order_id = ?
-        """, (payload.purchase_order_id,))
-        totals = cursor.fetchone()
-        tot_ordered, tot_rec = totals[0], totals[1]
-        
+        totals = cursor.execute("""
+        SELECT SUM(quantity) AS total_ordered, SUM(received_qty) AS total_received
+        FROM po_lines WHERE purchase_order_id = ?
+        """, (payload.purchase_order_id,)).fetchone()
+        tot_ordered, tot_rec = totals["total_ordered"] or 0.0, totals["total_received"] or 0.0
         new_po_status = "received" if tot_rec >= tot_ordered else "part_received"
         conn.execute("UPDATE purchase_orders SET status = ?, updated_at = ? WHERE id = ?", (new_po_status, now, payload.purchase_order_id))
-
-    log_audit(
-        action="grn.post",
-        entity_type="grn",
-        entity_id=grn_id,
-        actor_id=user["id"],
-        actor_email=user["email"],
-        after_data={"number": number, "po_number": po_number, "new_po_status": new_po_status},
-        ip=request.client.host if request.client else None
-    )
+        log_audit(
+            action="grn.post",
+            entity_type="grn",
+            entity_id=grn_id,
+            actor_id=user["id"],
+            actor_email=user["email"],
+            after_data={"number": number, "po_number": po_number, "new_po_status": new_po_status},
+            ip=request.client.host if request.client else None,
+            conn=conn,
+            commit=False,
+        )
 
     return {"status": "success", "id": grn_id, "number": number, "po_status": new_po_status}
 
@@ -201,30 +206,37 @@ def void_grn(grn_id: str, payload: GRNVoidAction, request: Request, user: dict =
     if grn_status == "voided":
         raise HTTPException(status_code=400, detail="GRN is already voided.")
         
+    reason = payload.reason.strip()
     now = datetime.now(timezone.utc).isoformat()
     with conn:
         # Revert accepted quantities from po_lines
-        cursor.execute("SELECT po_line_id, accepted_qty FROM grn_lines WHERE grn_id = ?", (grn_id,))
-        for po_line_id, accepted_qty in cursor.fetchall():
-            conn.execute("UPDATE po_lines SET received_qty = MAX(0, received_qty - ?) WHERE id = ?", (accepted_qty, po_line_id))
-            
+        reversals = cursor.execute("SELECT po_line_id, accepted_qty FROM grn_lines WHERE grn_id = ?", (grn_id,)).fetchall()
+        conn.executemany(
+            "UPDATE po_lines SET received_qty = MAX(0, received_qty - ?) WHERE id = ?",
+            [(row["accepted_qty"], row["po_line_id"]) for row in reversals],
+        )
         conn.execute("""
         UPDATE grns SET status = 'voided', void_reason = ?, voided_by = ? WHERE id = ?
-        """, (payload.reason.strip(), user["id"], grn_id))
+        """, (reason, user["id"], grn_id))
         
         # Recompute PO status
-        cursor.execute("SELECT SUM(quantity), SUM(received_qty) FROM po_lines WHERE purchase_order_id = ?", (po_id,))
-        tot_ordered, tot_rec = cursor.fetchone()
+        totals = cursor.execute("""
+        SELECT SUM(quantity) AS total_ordered, SUM(received_qty) AS total_received
+        FROM po_lines WHERE purchase_order_id = ?
+        """, (po_id,)).fetchone()
+        tot_ordered, tot_rec = totals["total_ordered"] or 0.0, totals["total_received"] or 0.0
         po_status = "sent" if tot_rec == 0 else ("received" if tot_rec >= tot_ordered else "part_received")
         conn.execute("UPDATE purchase_orders SET status = ?, updated_at = ? WHERE id = ?", (po_status, now, po_id))
-        
-    log_audit(
-        action="grn.void",
-        entity_type="grn",
-        entity_id=grn_id,
-        actor_id=user["id"],
-        actor_email=user["email"],
-        after_data={"void_reason": payload.reason},
-        ip=request.client.host if request.client else None
-    )
+        log_audit(
+            action="grn.void",
+            entity_type="grn",
+            entity_id=grn_id,
+            actor_id=user["id"],
+            actor_email=user["email"],
+            before_data={"status": grn_status},
+            after_data={"status": "voided", "void_reason": reason, "po_status": po_status},
+            ip=request.client.host if request.client else None,
+            conn=conn,
+            commit=False,
+        )
     return {"status": "success", "message": "GRN voided and PO quantities reversed"}

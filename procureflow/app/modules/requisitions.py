@@ -42,11 +42,16 @@ def list_requisitions(
     query = """
     SELECT r.*, d.name as department_name, p.full_name as requester_name,
            dec.full_name as decided_by_name,
-           (SELECT COUNT(*) FROM requisition_lines rl WHERE rl.requisition_id = r.id) as line_count
+           COALESCE(lc.line_count, 0) as line_count
     FROM requisitions r
     JOIN departments d ON r.department_id = d.id
     JOIN profiles p ON r.requested_by = p.id
     LEFT JOIN profiles dec ON r.decided_by = dec.id
+    LEFT JOIN (
+        SELECT requisition_id, COUNT(*) AS line_count
+        FROM requisition_lines
+        GROUP BY requisition_id
+    ) lc ON lc.requisition_id = r.id
     WHERE r.deleted_at IS NULL
     """
     params = []
@@ -89,6 +94,68 @@ def get_requisition(req_id: str, user: dict = Depends(get_current_user)):
     req["lines"] = [dict(lr) for lr in cursor.fetchall()]
     return req
 
+@router.delete("/{req_id}/lines/{line_id}")
+def delete_requisition_line(req_id: str, line_id: str, request: Request, user: dict = Depends(get_current_user)):
+    conn = get_connection()
+    cursor = conn.cursor()
+    req_row = cursor.execute("SELECT * FROM requisitions WHERE id = ? AND deleted_at IS NULL", (req_id,)).fetchone()
+    if not req_row:
+        raise HTTPException(status_code=404, detail="Requisition not found")
+    req = dict(req_row)
+    if req["requested_by"] != user["id"] and user["role"] != "manager":
+        raise HTTPException(status_code=403, detail="You can only edit your own requisition.")
+    if req["status"] not in {"draft", "rejected"}:
+        raise HTTPException(status_code=400, detail="Line items can only be removed from draft or rejected requisitions.")
+    line = cursor.execute("SELECT * FROM requisition_lines WHERE id = ? AND requisition_id = ?", (line_id, req_id)).fetchone()
+    if not line:
+        raise HTTPException(status_code=404, detail="Requisition line not found")
+    line_count = cursor.execute("SELECT COUNT(*) FROM requisition_lines WHERE requisition_id = ?", (req_id,)).fetchone()[0]
+    if line_count <= 1:
+        raise HTTPException(status_code=400, detail="A requisition must keep at least one line item.")
+
+    with conn:
+        conn.execute("DELETE FROM requisition_lines WHERE id = ?", (line_id,))
+        log_audit(
+            action="requisition_line.delete",
+            entity_type="requisition",
+            entity_id=req_id,
+            actor_id=user["id"],
+            actor_email=user["email"],
+            before_data=dict(line),
+            after_data={"deleted_line_id": line_id},
+            ip=request.client.host if request.client else None,
+            conn=conn,
+            commit=False,
+        )
+    return {"status": "success", "message": "Line item deleted"}
+
+@router.delete("/{req_id}")
+def delete_requisition(req_id: str, request: Request, user: dict = Depends(get_current_user)):
+    conn = get_connection()
+    cursor = conn.cursor()
+    req_row = cursor.execute("SELECT * FROM requisitions WHERE id = ? AND deleted_at IS NULL", (req_id,)).fetchone()
+    if not req_row:
+        raise HTTPException(status_code=404, detail="Requisition not found")
+    req = dict(req_row)
+    if req["requested_by"] != user["id"] and user["role"] != "manager":
+        raise HTTPException(status_code=403, detail="You can only delete your own requisition.")
+    now = datetime.now(timezone.utc).isoformat()
+    with conn:
+        conn.execute("UPDATE requisitions SET deleted_at = ?, updated_at = ? WHERE id = ?", (now, now, req_id))
+        log_audit(
+            action="requisition.delete",
+            entity_type="requisition",
+            entity_id=req_id,
+            actor_id=user["id"],
+            actor_email=user["email"],
+            before_data=req,
+            after_data={"deleted_at": now},
+            ip=request.client.host if request.client else None,
+            conn=conn,
+            commit=False,
+        )
+    return {"status": "success", "message": "Requisition deleted"}
+
 @router.post("")
 def create_requisition(payload: RequisitionCreate, request: Request, user: dict = Depends(get_current_user)):
     if user["role"] not in ("employee", "manager"):
@@ -118,27 +185,29 @@ def create_requisition(payload: RequisitionCreate, request: Request, user: dict 
             payload.purpose, payload.priority, int(approval_required), now, now
         ))
         
-        for item in payload.lines:
-            line_id = f"prl-{uuid.uuid4().hex[:8]}"
-            conn.execute("""
-            INSERT INTO requisition_lines (
-                id, requisition_id, item_id, item_name_snapshot, part_number,
-                description, quantity, unit, notes, procure_status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open')
-            """, (
-                line_id, req_id, item.item_id, item.item_name, item.part_number,
-                item.description, item.quantity, item.unit, item.notes
-            ))
-            
-    log_audit(
-        action="requisition.create",
-        entity_type="requisition",
-        entity_id=req_id,
-        actor_id=user["id"],
-        actor_email=user["email"],
-        after_data={"number": number, "lines_count": len(payload.lines)},
-        ip=request.client.host if request.client else None
-    )
+        conn.executemany("""
+        INSERT INTO requisition_lines (
+            id, requisition_id, item_id, item_name_snapshot, part_number,
+            description, quantity, unit, notes, procure_status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open')
+        """, [
+            (
+                f"prl-{uuid.uuid4().hex[:8]}", req_id, item.item_id, item.item_name,
+                item.part_number, item.description, item.quantity, item.unit, item.notes
+            )
+            for item in payload.lines
+        ])
+        log_audit(
+            action="requisition.create",
+            entity_type="requisition",
+            entity_id=req_id,
+            actor_id=user["id"],
+            actor_email=user["email"],
+            after_data={"number": number, "lines_count": len(payload.lines)},
+            ip=request.client.host if request.client else None,
+            conn=conn,
+            commit=False,
+        )
     
     return {"status": "success", "id": req_id, "number": number}
 
@@ -146,7 +215,7 @@ def create_requisition(payload: RequisitionCreate, request: Request, user: dict 
 def submit_requisition(req_id: str, request: Request, user: dict = Depends(get_current_user)):
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM requisitions WHERE id = ?", (req_id,))
+    cursor.execute("SELECT * FROM requisitions WHERE id = ? AND deleted_at IS NULL", (req_id,))
     row = cursor.fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Requisition not found")
@@ -159,29 +228,37 @@ def submit_requisition(req_id: str, request: Request, user: dict = Depends(get_c
         raise HTTPException(status_code=400, detail=f"Cannot submit requisition in '{req['status']}' state.")
         
     now = datetime.now(timezone.utc).isoformat()
+    new_status = "submitted" if req.get("approval_required", 1) else "approved"
     with conn:
         conn.execute("""
-        UPDATE requisitions SET status = ?, submitted_at = ?, updated_at = ?
+        UPDATE requisitions SET status = ?, submitted_at = ?, updated_at = ?,
+            decided_by = NULL, decided_at = NULL, decision_note = NULL
         WHERE id = ?
-        """, ("submitted" if req.get("approval_required", 1) else "approved", now, now, req_id))
+        """, (new_status, now, now, req_id))
         
         # Notify managers only when the requester selected approval.
-        cursor.execute("SELECT id FROM profiles WHERE role = 'manager' AND status = 'active'" if req.get("approval_required", 1) else "SELECT id FROM profiles WHERE 1 = 0")
-        for mgr in cursor.fetchall():
-            notif_id = f"notif-{uuid.uuid4().hex[:8]}"
-            conn.execute("""
+        if req.get("approval_required", 1):
+            managers = cursor.execute(
+                "SELECT id FROM profiles WHERE role = 'manager' AND status = 'active'"
+            ).fetchall()
+            conn.executemany("""
             INSERT INTO notifications (id, user_id, type, title, body, entity_type, entity_id, created_at)
             VALUES (?, ?, 'pr_submitted', 'New PR Submitted', ?, 'requisition', ?, ?)
-            """, (notif_id, mgr[0], f"PR {req['number']} submitted for approval.", req_id, now))
-            
-    log_audit(
-        action="requisition.submit",
-        entity_type="requisition",
-        entity_id=req_id,
-        actor_id=user["id"],
-        actor_email=user["email"],
-        ip=request.client.host if request.client else None
-    )
+            """, [
+                (f"notif-{uuid.uuid4().hex[:8]}", mgr[0], f"PR {req['number']} submitted for approval.", req_id, now)
+                for mgr in managers
+            ])
+        log_audit(
+            action="requisition.submit",
+            entity_type="requisition",
+            entity_id=req_id,
+            actor_id=user["id"],
+            actor_email=user["email"],
+            after_data={"status": new_status},
+            ip=request.client.host if request.client else None,
+            conn=conn,
+            commit=False,
+        )
     message = "Requisition submitted for approval" if req.get("approval_required", 1) else "Requisition submitted and approved without manager approval"
     return {"status": "success", "message": message}
 
@@ -190,7 +267,7 @@ def approve_requisition(req_id: str, payload: RequisitionAction, request: Reques
     require_manager(user)
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM requisitions WHERE id = ?", (req_id,))
+    cursor.execute("SELECT * FROM requisitions WHERE id = ? AND deleted_at IS NULL", (req_id,))
     row = cursor.fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Requisition not found")
@@ -211,36 +288,41 @@ def approve_requisition(req_id: str, payload: RequisitionAction, request: Reques
         """, (user["id"], now, payload.note, now, req_id))
         
         # Notify requester
-        notif_id = f"notif-{uuid.uuid4().hex[:8]}"
         conn.execute("""
         INSERT INTO notifications (id, user_id, type, title, body, entity_type, entity_id, created_at)
         VALUES (?, ?, 'pr_approved', 'Requisition Approved', ?, 'requisition', ?, ?)
-        """, (notif_id, req["requested_by"], f"Your PR {req['number']} was approved by {user['full_name']}.", req_id, now))
-        
-    log_audit(
-        action="requisition.approve",
-        entity_type="requisition",
-        entity_id=req_id,
-        actor_id=user["id"],
-        actor_email=user["email"],
-        after_data={"decided_by": user["id"], "note": payload.note},
-        ip=request.client.host if request.client else None
-    )
+        """, (f"notif-{uuid.uuid4().hex[:8]}", req["requested_by"], f"Your PR {req['number']} was approved by {user['full_name']}.", req_id, now))
+        log_audit(
+            action="requisition.approve",
+            entity_type="requisition",
+            entity_id=req_id,
+            actor_id=user["id"],
+            actor_email=user["email"],
+            before_data={"status": req["status"]},
+            after_data={"status": "approved", "decided_by": user["id"], "note": payload.note},
+            ip=request.client.host if request.client else None,
+            conn=conn,
+            commit=False,
+        )
     return {"status": "success", "message": "Requisition approved"}
 
 @router.post("/{req_id}/reject")
 def reject_requisition(req_id: str, payload: RequisitionAction, request: Request, user: dict = Depends(get_current_user)):
     require_manager(user)
-    if not payload.note or not payload.note.strip():
+    note = (payload.note or "").strip()
+    if not note:
         raise HTTPException(status_code=422, detail="Mandatory note is required when rejecting a requisition.")
         
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM requisitions WHERE id = ?", (req_id,))
+    cursor.execute("SELECT * FROM requisitions WHERE id = ? AND deleted_at IS NULL", (req_id,))
     row = cursor.fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Requisition not found")
     req = dict(row)
+    check_pr_approval_segregation(user, req)
+    if req["status"] != "submitted":
+        raise HTTPException(status_code=400, detail="Only submitted requisitions can be rejected.")
     
     now = datetime.now(timezone.utc).isoformat()
     with conn:
@@ -248,30 +330,31 @@ def reject_requisition(req_id: str, payload: RequisitionAction, request: Request
         UPDATE requisitions SET
             status = 'rejected', decided_by = ?, decided_at = ?, decision_note = ?, updated_at = ?
         WHERE id = ?
-        """, (user["id"], now, payload.note.strip(), now, req_id))
+        """, (user["id"], now, note, now, req_id))
         
-        notif_id = f"notif-{uuid.uuid4().hex[:8]}"
         conn.execute("""
         INSERT INTO notifications (id, user_id, type, title, body, entity_type, entity_id, created_at)
         VALUES (?, ?, 'pr_rejected', 'Requisition Rejected', ?, 'requisition', ?, ?)
-        """, (notif_id, req["requested_by"], f"PR {req['number']} was rejected: {payload.note}", req_id, now))
-        
-    log_audit(
-        action="requisition.reject",
-        entity_type="requisition",
-        entity_id=req_id,
-        actor_id=user["id"],
-        actor_email=user["email"],
-        after_data={"note": payload.note},
-        ip=request.client.host if request.client else None
-    )
+        """, (f"notif-{uuid.uuid4().hex[:8]}", req["requested_by"], f"PR {req['number']} was rejected: {note}", req_id, now))
+        log_audit(
+            action="requisition.reject",
+            entity_type="requisition",
+            entity_id=req_id,
+            actor_id=user["id"],
+            actor_email=user["email"],
+            before_data={"status": req["status"]},
+            after_data={"status": "rejected", "decided_by": user["id"], "note": note},
+            ip=request.client.host if request.client else None,
+            conn=conn,
+            commit=False,
+        )
     return {"status": "success", "message": "Requisition rejected"}
 
 @router.post("/{req_id}/cancel")
 def cancel_requisition(req_id: str, payload: RequisitionAction, request: Request, user: dict = Depends(get_current_user)):
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("SELECT * FROM requisitions WHERE id = ?", (req_id,))
+    cursor.execute("SELECT * FROM requisitions WHERE id = ? AND deleted_at IS NULL", (req_id,))
     row = cursor.fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="Requisition not found")
@@ -281,9 +364,34 @@ def cancel_requisition(req_id: str, payload: RequisitionAction, request: Request
     is_manager = user["role"] == "manager"
     if not (is_owner or is_manager):
         raise HTTPException(status_code=403, detail="Forbidden")
+    
+    allowed = {"draft", "submitted"} if is_owner and not is_manager else {"draft", "submitted", "rejected"}
+    if req["status"] not in allowed:
+        raise HTTPException(status_code=400, detail=f"Cannot cancel requisition in '{req['status']}' state.")
+    
+    note = (payload.note or "").strip() or None
+    if is_manager and not is_owner and not note:
+        raise HTTPException(status_code=422, detail="A cancellation reason is required.")
         
     now = datetime.now(timezone.utc).isoformat()
     with conn:
         conn.execute("UPDATE requisitions SET status = 'cancelled', decision_note = ?, updated_at = ? WHERE id = ?",
-                     (payload.note, now, req_id))
+                     (note, now, req_id))
+        if is_manager and not is_owner:
+            conn.execute("""
+            INSERT INTO notifications (id, user_id, type, title, body, entity_type, entity_id, created_at)
+            VALUES (?, ?, 'pr_cancelled', 'Requisition Cancelled', ?, 'requisition', ?, ?)
+            """, (f"notif-{uuid.uuid4().hex[:8]}", req["requested_by"], f"PR {req['number']} was cancelled by {user['full_name']}.", req_id, now))
+        log_audit(
+            action="requisition.cancel",
+            entity_type="requisition",
+            entity_id=req_id,
+            actor_id=user["id"],
+            actor_email=user["email"],
+            before_data={"status": req["status"]},
+            after_data={"status": "cancelled", "note": note},
+            ip=request.client.host if request.client else None,
+            conn=conn,
+            commit=False,
+        )
     return {"status": "success", "message": "Requisition cancelled"}

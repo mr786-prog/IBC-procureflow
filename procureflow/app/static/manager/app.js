@@ -87,7 +87,7 @@ async function renderCurrentPage() {
     pos: "Purchase Orders (PO)", grns: "Goods Receipt Notes (GRN)",
     items: "Items Master", vendors: "Vendors Master", reports: "Reports & Analytics",
     lrs: "Lorry Receipts & Transport Payments", team: "Team & Access Control",
-    settings: "System Settings", audit: "Audit Trail"
+    settings: "System Settings", audit: "Audit Trail", trash: "Trash / Deleted Items"
   };
   title.textContent = titles[page] || "Loading";
   container.innerHTML = `
@@ -152,6 +152,10 @@ async function renderCurrentPage() {
       case "audit":
         title.textContent = "Audit Trail";
         await renderAudit(container);
+        break;
+      case "trash":
+        title.textContent = "Trash / Deleted Items";
+        await renderTrash(container);
         break;
     }
     if (sequence !== pageRenderSequence) return;
@@ -396,6 +400,7 @@ async function renderRequisitions(container) {
                   ${r.status === 'draft' ? `<button class="btn btn-primary btn-sm" onclick="submitPRAction('${r.id}')">Submit</button>` : ''}
                   ${r.status === 'submitted' && r.requested_by !== currentUser.id ? `<button class="btn btn-primary btn-sm" onclick="approvePRModal(${jsArg(r.id)}, ${jsArg(r.number)})">Approve</button><button class="btn btn-danger btn-sm" onclick="rejectPRModal(${jsArg(r.id)}, ${jsArg(r.number)})">Reject</button>` : ''}
                   ${['approved', 'in_progress'].includes(r.status) ? `<button class="btn btn-primary btn-sm" onclick="createEnquiryFromPRModal('${r.id}')">Create Enquiry</button>` : ''}
+                  <button class="btn btn-danger btn-sm" onclick="deletePRAction(${jsArg(r.id)}, ${jsArg(r.number)})">Delete</button>
                 </td>
               </tr>
             `).join("")}
@@ -454,8 +459,9 @@ async function renderEnquiries(container) {
                 <td>${renderStatusBadge(e.status)}</td>
                 <td>${escapeHtml(e.creator_name)}</td>
                 <td style="display:flex;gap:6px;flex-wrap:wrap;">
-                  <button class="btn btn-secondary btn-sm" onclick="viewEnquiryDetail('${e.id}')">View Quotes & Matrix</button>
+                  <button class="btn btn-secondary btn-sm" onclick="viewEnquiryDetail('${e.id}')">Quotes / Award</button>
                   ${e.status === 'awarded' ? `<button class="btn btn-primary btn-sm" onclick="convertEnquiryToPO('${e.id}', ${jsArg(e.number)})">Convert to PO</button>` : ''}
+                  <button class="btn btn-danger btn-sm" onclick="deleteEnquiryAction(${jsArg(e.id)}, ${jsArg(e.number)})">Delete</button>
                 </td>
               </tr>
             `).join("")}
@@ -517,6 +523,15 @@ window.viewPRDetail = async function(prId) {
 };
 
 window.convertEnquiryToPO = async function(enquiryId, number) {
+  const enq = await apiRequest(`/api/v1/enquiries/${enquiryId}`);
+  const awarded = enq.vendors.find(v=>v.vendor_id === enq.awarded_vendor_id);
+  const quotedLineIds = new Set((awarded?.quotes || []).map(q=>q.enquiry_line_id));
+  const complete = enq.lines.length > 0 && enq.lines.every(l=>quotedLineIds.has(l.id));
+  if (!awarded || !complete) {
+    showToast('Record a complete quote for the awarded vendor before converting to a PO.', 'error');
+    if (awarded) recordVendorQuote(enquiryId, awarded.vendor_id, awarded.vendor_name);
+    return;
+  }
   openModal(`Convert ${number} to Purchase Order`, `<form id="convert-enq-po-form"><p>The awarded vendor and its quoted line rates will be copied into a PO draft.</p><div class="form-group"><label class="form-label">Expected Delivery Date</label><input id="enq-po-delivery" type="date" class="form-input"></div><div style="display:flex;justify-content:flex-end;gap:8px;"><button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button><button class="btn btn-primary">Create PO Draft</button></div></form>`);
   document.getElementById('convert-enq-po-form').addEventListener('submit',async e=>{e.preventDefault();try{const result=await apiRequest(`/api/v1/enquiries/${enquiryId}/convert-to-po`,{method:'POST',body:JSON.stringify({delivery_date:document.getElementById('enq-po-delivery').value||null})});showToast(`PO ${result.number} created as draft.`, 'success');closeModal();currentPage='pos';document.querySelectorAll('.nav-item').forEach(i=>i.classList.toggle('active',i.dataset.page==='pos'));renderCurrentPage();}catch(err){}});
 };
@@ -524,18 +539,111 @@ window.convertEnquiryToPO = async function(enquiryId, number) {
 window.viewEnquiryDetail = async function(enquiryId) {
   const enq = await apiRequest(`/api/v1/enquiries/${enquiryId}`);
   const lineNames = Object.fromEntries(enq.lines.map(l=>[l.id,l.item_name_snapshot]));
+  const quoteEditable = ['draft', 'sent', 'quoted'].includes(enq.status);
   openModal(`Enquiry ${enq.number}`, `<p><strong>${escapeHtml(enq.subject)}</strong> ,  ${renderStatusBadge(enq.status)}</p>
+    <h4>Enquiry Lines</h4>
+    <div class="table-responsive" style="margin-top:8px;">
+      <table class="table"><thead><tr><th>Item</th><th>Qty</th><th>Unit</th><th>Action</th></tr></thead><tbody>
+        ${enq.lines.map(l=>`<tr><td><strong>${escapeHtml(l.item_name_snapshot)}</strong></td><td>${l.quantity}</td><td>${escapeHtml(l.unit)}</td><td>${['draft','sent'].includes(enq.status) ? `<button class="btn btn-danger btn-sm" onclick="deleteEnquiryLine(${jsArg(enq.id)}, ${jsArg(l.id)}, ${jsArg(l.item_name_snapshot)})">Delete</button>` : '-'}</td></tr>`).join('')}
+      </tbody></table>
+    </div>
+    <h4 style="margin-top:16px;">Vendor Quotes</h4>
     <div class="table-responsive"><table class="table"><thead><tr><th>Vendor</th><th>Quoted lines</th><th>Quote total</th><th>Action</th></tr></thead><tbody>
-    ${enq.vendors.map(v=>{const total=v.quotes.reduce((sum,q)=>sum+(Number(q.quoted_rate||0)*Number(enq.lines.find(l=>l.id===q.enquiry_line_id)?.quantity||0)),0);return `<tr><td><strong>${escapeHtml(v.vendor_name)}</strong></td><td>${v.quotes.map(q=>`${escapeHtml(lineNames[q.enquiry_line_id]||'Item')}: ${formatCurrency(q.quoted_rate)}`).join('<br>')||'No quote recorded'}</td><td>${formatCurrency(total)}</td><td>${enq.status!=='converted'?`<button class="btn btn-primary btn-sm" onclick="awardEnquiryVendor('${enquiryId}', ${jsArg(v.vendor_id)})">Award</button>`:''}</td></tr>`}).join('')}
+    ${enq.vendors.map(v=>{
+      const quotedLineIds = new Set(v.quotes.map(q=>q.enquiry_line_id));
+      const complete = enq.lines.length > 0 && enq.lines.every(l=>quotedLineIds.has(l.id));
+      const isAwardedVendor = enq.status === 'awarded' && enq.awarded_vendor_id === v.vendor_id;
+      const canEditQuote = quoteEditable || (isAwardedVendor && !complete);
+      const canAward = enq.status === 'quoted' && complete;
+      const canConvert = isAwardedVendor && complete;
+      const total=v.quotes.reduce((sum,q)=>sum+(Number(q.quoted_rate||0)*Number(enq.lines.find(l=>l.id===q.enquiry_line_id)?.quantity||0)),0);
+      const quoteSummary = v.quotes.map(q=>`${escapeHtml(lineNames[q.enquiry_line_id]||'Item')}: ${formatCurrency(q.quoted_rate)}${q.tax_percent ? ` + ${escapeHtml(q.tax_percent)}% GST` : ''}${q.lead_time_days ? ` ,  ${escapeHtml(q.lead_time_days)}d` : ''}`).join('<br>') || 'No quote recorded';
+      return `<tr><td><strong>${escapeHtml(v.vendor_name)}</strong><br><small style="color:#64748b;">${v.quotes.length}/${enq.lines.length} lines quoted</small></td><td>${quoteSummary}</td><td>${formatCurrency(total)}</td><td style="display:flex;gap:6px;flex-wrap:wrap;">
+        ${canEditQuote ? `<button class="btn btn-secondary btn-sm" onclick="recordVendorQuote('${enquiryId}', ${jsArg(v.vendor_id)}, ${jsArg(v.vendor_name)})">Record Quote</button>` : ''}
+        ${canAward ? `<button class="btn btn-primary btn-sm" onclick="awardEnquiryVendor('${enquiryId}', ${jsArg(v.vendor_id)})">Award</button>` : ''}
+        ${isAwardedVendor ? '<span class="badge badge-approved">Awarded</span>' : ''}
+        ${canConvert ? `<button class="btn btn-primary btn-sm" onclick="convertEnquiryToPO('${enquiryId}', ${jsArg(enq.number)})">Convert to PO</button>` : ''}
+      </td></tr>`;
+    }).join('')}
     </tbody></table></div>`);
 };
+
+window.deleteEnquiryLine = async function(enquiryId, lineId, itemName) {
+  if (!confirm(`Delete line item "${itemName}" from this enquiry?`)) return;
+  try {
+    await apiRequest(`/api/v1/enquiries/${enquiryId}/lines/${lineId}`, { method: "DELETE" });
+    showToast("Line item deleted.", "success");
+    await viewEnquiryDetail(enquiryId);
+    renderCurrentPage();
+  } catch (_) {}
+};
+
+window.deleteEnquiryAction = async function(enquiryId, enquiryNumber) {
+  if (!confirm(`Delete enquiry ${enquiryNumber}? This cannot be undone.`)) return;
+  try {
+    await apiRequest(`/api/v1/enquiries/${enquiryId}`, { method: "DELETE" });
+    showToast("Enquiry deleted.", "success");
+    renderCurrentPage();
+  } catch (_) {}
+};
+
 window.awardEnquiryVendor = async function(enquiryId, vendorId) {
   try { await apiRequest(`/api/v1/enquiries/${enquiryId}/award`,{method:'POST',body:JSON.stringify({vendor_id:vendorId})});showToast('Vendor awarded to enquiry.','success');closeModal();renderCurrentPage();} catch(err){}
+};
+
+window.recordVendorQuote = async function(enquiryId, vendorId, vendorName) {
+  const enq = await apiRequest(`/api/v1/enquiries/${enquiryId}`);
+  openModal(`Record Quote ,  ${vendorName}`, `<form id="vendor-quote-form">
+    <div class="form-grid-2">
+      <div class="form-group"><label class="form-label">Quote Reference</label><input id="vq-reference" class="form-input" placeholder="Vendor quote / email ref"></div>
+      <div class="form-group"><label class="form-label">Payment Terms</label><input id="vq-terms" class="form-input" placeholder="30 Days Net"></div>
+    </div>
+    <div class="table-responsive"><table class="table"><thead><tr><th>Item</th><th>Qty</th><th>Rate (INR)</th><th>GST %</th><th>Lead Time (days)</th><th>Notes</th></tr></thead><tbody>
+      ${enq.lines.map(line=>`<tr>
+        <td><strong>${escapeHtml(line.item_name_snapshot)}</strong><br><small style="color:#64748b;">${escapeHtml(line.unit)}</small><input type="hidden" class="vq-line-id" value="${escapeHtml(line.id)}"></td>
+        <td>${line.quantity} ${escapeHtml(line.unit)}</td>
+        <td><input type="number" class="form-input vq-rate" min="0" step="0.01" value="0" required style="width:110px;"></td>
+        <td><input type="number" class="form-input vq-tax" min="0" max="100" step="0.01" value="18" required style="width:80px;"></td>
+        <td><input type="number" class="form-input vq-lead" min="0" step="1" value="" style="width:90px;"></td>
+        <td><input type="text" class="form-input vq-notes" placeholder="Optional" style="width:150px;"></td>
+      </tr>`).join('')}
+    </tbody></table></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px;"><button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button><button class="btn btn-primary">Save Quote</button></div>
+  </form>`);
+  document.getElementById('vendor-quote-form').addEventListener('submit', async e=>{
+    e.preventDefault();
+    const quotes = [...document.querySelectorAll('#vendor-quote-form tbody tr')].map(row=>({
+      enquiry_line_id: row.querySelector('.vq-line-id').value,
+      quoted_rate: Number(row.querySelector('.vq-rate').value),
+      tax_percent: Number(row.querySelector('.vq-tax').value),
+      lead_time_days: row.querySelector('.vq-lead').value === '' ? null : Number(row.querySelector('.vq-lead').value),
+      notes: row.querySelector('.vq-notes').value.trim() || null,
+    }));
+    if (quotes.some(q=>!Number.isFinite(q.quoted_rate) || q.quoted_rate < 0 || !Number.isFinite(q.tax_percent))) {
+      showToast('Enter valid rates and tax percentages for every line.', 'error');
+      return;
+    }
+    try {
+      await apiRequest(`/api/v1/enquiries/${enquiryId}/quotes`, {
+        method:'PUT',
+        body:JSON.stringify({
+          vendor_id: vendorId,
+          quote_reference: document.getElementById('vq-reference').value.trim() || null,
+          payment_terms: document.getElementById('vq-terms').value.trim() || null,
+          quotes,
+        })
+      });
+      showToast('Vendor quote recorded.', 'success');
+      closeModal();
+      renderCurrentPage();
+    } catch(err) {}
+  });
 };
 
 // 5. PURCHASE ORDERS
 async function renderPOs(container) {
   const [pos,lrs] = await Promise.all([apiRequest("/api/v1/purchase-orders"),apiRequest("/api/v1/lrs")]);
+  const lrsByPo = lrs.reduce((map,lr)=>{ (map[lr.purchase_order_id] ||= []).push(lr); return map; }, {});
 
   container.innerHTML = `
     <div class="page-header">
@@ -568,7 +676,7 @@ async function renderPOs(container) {
                 <td>${formatDate(p.delivery_date)}</td>
                 <td>${formatCurrency(p.subtotal)}</td>
                 <td><strong>${formatCurrency(p.grand_total)}</strong></td>
-                <td>${lrs.filter(lr=>lr.purchase_order_id===p.id).map(lr=>`<div>${escapeHtml(lr.number)} ,  ${escapeHtml(lr.payment_status)}${lr.document_filename?` ,  <a href="/api/v1/lrs/${lr.id}/document">LR document</a>`:''}</div>`).join('')||'-'}</td>
+                <td>${(lrsByPo[p.id]||[]).map(lr=>`<div>${escapeHtml(lr.number)} ,  ${escapeHtml(lr.payment_status)}${lr.document_filename?` ,  <a href="/api/v1/lrs/${lr.id}/document">LR document</a>`:''}</div>`).join('')||'-'}</td>
                 <td>${renderStatusBadge(p.status)}</td>
                 <td style="display:flex;gap:6px;flex-wrap:wrap;">
                   <button class="btn btn-secondary btn-sm" onclick="viewPODetail('${p.id}')">View</button>
@@ -576,6 +684,7 @@ async function renderPOs(container) {
                   ${p.status === 'draft' ? `<button class="btn btn-primary btn-sm" onclick="submitPOAction('${p.id}')">Submit</button>` : ''}
                   ${p.status === 'pending_approval' && p.created_by !== currentUser.id ? `<button class="btn btn-primary btn-sm" onclick="approvePOModal(${jsArg(p.id)}, ${jsArg(p.number)})">Approve</button>` : ''}
                   ${p.status === 'approved' ? `<button class="btn btn-primary btn-sm" onclick="markSentPOAction('${p.id}')">Mark Sent</button>` : ''}
+                  <button class="btn btn-danger btn-sm" onclick="deletePOAction(${jsArg(p.id)}, ${jsArg(p.number)})">Delete</button>
                 </td>
               </tr>
             `).join("")}
@@ -589,6 +698,7 @@ async function renderPOs(container) {
 // 6. GOODS RECEIPT (GRN)
 async function renderGRNs(container) {
   const [grns, lrs] = await Promise.all([apiRequest("/api/v1/grns"), apiRequest("/api/v1/lrs")]);
+  const lrsByPo = lrs.reduce((map,lr)=>{ (map[lr.purchase_order_id] ||= []).push(lr); return map; }, {});
 
   container.innerHTML = `
     <div class="page-header">
@@ -620,7 +730,7 @@ async function renderGRNs(container) {
                 <td>${escapeHtml(g.vendor_name)}</td>
                 <td>${formatDate(g.received_date)}</td>
                 <td>${escapeHtml(g.transporter || '-')} / ${escapeHtml(g.lr_number || '-')}</td>
-                <td>${lrs.filter(lr=>lr.purchase_order_id===g.purchase_order_id).map(lr=>`<div><strong>${escapeHtml(lr.number)}</strong> ,  ${escapeHtml(lr.transporter_name||'Transporter pending')}${lr.document_filename?` ,  <a href="/api/v1/lrs/${lr.id}/document">Document</a>`:''}</div>`).join('') || '<span style="color:#64748b;">No LR attached</span>'}</td>
+                <td>${(lrsByPo[g.purchase_order_id]||[]).map(lr=>`<div><strong>${escapeHtml(lr.number)}</strong> ,  ${escapeHtml(lr.transporter_name||'Transporter pending')}${lr.document_filename?` ,  <a href="/api/v1/lrs/${lr.id}/document">Document</a>`:''}</div>`).join('') || '<span style="color:#64748b;">No LR attached</span>'}</td>
                 <td>${escapeHtml(g.receiver_name)}</td>
                 <td>${renderStatusBadge(g.status)}</td>
                 <td>
@@ -647,6 +757,7 @@ function renderItemRows(items) {
       <td>${escapeHtml(it.unit)}</td>
       <td>${formatCurrency(it.default_rate)}</td>
       <td>${it.default_tax_percent}%</td>
+      <td>${it.active ? `<button class="btn btn-danger btn-sm" onclick="deleteItemAction(${jsArg(it.id)}, ${jsArg(it.name)})">Delete</button>` : '<span class="badge badge-rejected">Inactive</span>'}</td>
     </tr>
   `).join("");
 }
@@ -675,21 +786,11 @@ async function renderItems(container) {
               <th>Unit</th>
               <th>Default Rate</th>
               <th>GST %</th>
+              <th>Actions</th>
             </tr>
           </thead>
           <tbody>
-            ${items.items.map(it => `
-              <tr>
-                <td><code>${escapeHtml(it.sku)}</code></td>
-                <td><span class="badge ${it.source === 'zoho_books' ? 'badge-approved' : 'badge-draft'}">${it.source === 'zoho_books' ? 'Zoho Books' : 'Local'}</span></td>
-                <td><strong>${escapeHtml(it.name)}</strong><br><small style="color:#64748b;">${escapeHtml(it.description || '')}</small></td>
-                <td>${escapeHtml(it.part_number || '-')}</td>
-                <td>${escapeHtml(it.hsn_code || '7318')}</td>
-                <td>${escapeHtml(it.unit)}</td>
-                <td>${formatCurrency(it.default_rate)}</td>
-                <td>${it.default_tax_percent}%</td>
-              </tr>
-            `).join("")}
+            ${renderItemRows(items.items)}
           </tbody>
         </table>
       </div>
@@ -697,6 +798,15 @@ async function renderItems(container) {
     </div>
   `;
 }
+
+window.deleteItemAction = async function(itemId, itemName) {
+  if (!confirm(`Delete item "${itemName}"? It will be deactivated and removed from active lists.`)) return;
+  try {
+    await apiRequest(`/api/v1/items/${itemId}`, { method: "DELETE" });
+    showToast("Item deactivated.", "success");
+    renderCurrentPage();
+  } catch (_) {}
+};
 
 window.syncItemsFromZoho = async function(button) {
   const originalText = button?.textContent;
@@ -782,6 +892,7 @@ async function renderVendors(container) {
               <th>GSTIN</th>
               <th>State Code</th>
               <th>Payment Terms</th>
+              <th>Actions</th>
             </tr>
           </thead>
           <tbody>
@@ -794,6 +905,7 @@ async function renderVendors(container) {
                 <td><code>${escapeHtml(v.gstin || '-')}</code></td>
                 <td>${escapeHtml(v.state_code || '27')}</td>
                 <td>${escapeHtml(v.default_payment_terms || '30 Days Net')}</td>
+                <td><button class="btn btn-danger btn-sm" onclick="deleteVendorAction(${jsArg(v.id)}, ${jsArg(v.name)})">Delete</button></td>
               </tr>
             `).join("")}
           </tbody>
@@ -802,6 +914,15 @@ async function renderVendors(container) {
     </div>
   `;
 }
+
+window.deleteVendorAction = async function(vendorId, vendorName) {
+  if (!confirm(`Delete vendor "${vendorName}"? It will be deactivated and removed from active lists.`)) return;
+  try {
+    await apiRequest(`/api/v1/vendors/${vendorId}`, { method: "DELETE" });
+    showToast("Vendor deactivated.", "success");
+    renderCurrentPage();
+  } catch (_) {}
+};
 
 // 9. REPORTS
 async function renderReports(container) {
@@ -1156,6 +1277,7 @@ window.viewPRDetail = async function(prId) {
             <th>Qty</th>
             <th>Unit</th>
             <th>Procure Status</th>
+            <th>Action</th>
           </tr>
         </thead>
         <tbody>
@@ -1166,12 +1288,32 @@ window.viewPRDetail = async function(prId) {
               <td>${l.quantity}</td>
               <td>${escapeHtml(l.unit)}</td>
               <td>${renderStatusBadge(l.procure_status)}</td>
+              <td>${['draft','rejected'].includes(pr.status) ? `<button class="btn btn-danger btn-sm" onclick="deletePRLine(${jsArg(pr.id)}, ${jsArg(l.id)}, ${jsArg(l.item_name_snapshot)})">Delete</button>` : '-'}</td>
             </tr>
           `).join("")}
         </tbody>
       </table>
     </div>
   `);
+};
+
+window.deletePRLine = async function(prId, lineId, itemName) {
+  if (!confirm(`Delete line item "${itemName}" from this requisition?`)) return;
+  try {
+    await apiRequest(`/api/v1/requisitions/${prId}/lines/${lineId}`, { method: "DELETE" });
+    showToast("Line item deleted.", "success");
+    await viewPRDetail(prId);
+    renderCurrentPage();
+  } catch (_) {}
+};
+
+window.deletePRAction = async function(prId, prNumber) {
+  if (!confirm(`Delete requisition ${prNumber}? This cannot be undone.`)) return;
+  try {
+    await apiRequest(`/api/v1/requisitions/${prId}`, { method: "DELETE" });
+    showToast("Requisition deleted.", "success");
+    renderCurrentPage();
+  } catch (_) {}
 };
 
 window.approvePRModal = function(prId, prNumber) {
@@ -1234,6 +1376,52 @@ window.confirmRejectPR = async function(prId) {
   } catch (err) {
     // Toast handled
   }
+};
+
+// 13. TRASH / DELETED ITEMS
+async function renderTrash(container) {
+  const data = await apiRequest("/api/v1/trash");
+  const actionBtn = (type, id) => `<button class="btn btn-secondary btn-sm" onclick="restoreTrashItem(${jsArg(type)}, ${jsArg(id)})">Restore</button>`;
+  container.innerHTML = `
+    <div class="page-header">
+      <div><p style="margin:0;color:#64748b;">Deleted documents are kept for ${data.retention_days || 15} days, then permanently removed.</p></div>
+      ${currentUser.role === 'manager' ? `<button class="btn btn-danger" onclick="purgeTrash()">Purge Expired Now</button>` : ''}
+    </div>
+    <div class="card" style="margin-bottom:16px;">
+      <h4>Requisitions</h4>
+      <div class="table-responsive"><table class="table"><thead><tr><th>Number</th><th>Purpose</th><th>Status</th><th>Deleted At</th><th>Action</th></tr></thead><tbody>
+        ${data.requisitions.length ? data.requisitions.map(r=>`<tr><td><strong>${escapeHtml(r.number)}</strong></td><td>${escapeHtml(r.purpose)}</td><td>${renderStatusBadge(r.status)}</td><td>${formatDate(r.deleted_at)}</td><td>${actionBtn('requisition', r.id)}</td></tr>`).join('') : '<tr><td colspan="5" style="text-align:center;color:#64748b;">No deleted requisitions.</td></tr>'}
+      </tbody></table></div>
+    </div>
+    <div class="card" style="margin-bottom:16px;">
+      <h4>Enquiries</h4>
+      <div class="table-responsive"><table class="table"><thead><tr><th>Number</th><th>Subject</th><th>Status</th><th>Deleted At</th><th>Action</th></tr></thead><tbody>
+        ${data.enquiries.length ? data.enquiries.map(e=>`<tr><td><strong>${escapeHtml(e.number)}</strong></td><td>${escapeHtml(e.subject)}</td><td>${renderStatusBadge(e.status)}</td><td>${formatDate(e.deleted_at)}</td><td>${actionBtn('enquiry', e.id)}</td></tr>`).join('') : '<tr><td colspan="5" style="text-align:center;color:#64748b;">No deleted enquiries.</td></tr>'}
+      </tbody></table></div>
+    </div>
+    <div class="card">
+      <h4>Purchase Orders</h4>
+      <div class="table-responsive"><table class="table"><thead><tr><th>Number</th><th>Status</th><th>Order Date</th><th>Deleted At</th><th>Action</th></tr></thead><tbody>
+        ${data.purchase_orders.length ? data.purchase_orders.map(p=>`<tr><td><strong>${escapeHtml(p.number)}</strong></td><td>${renderStatusBadge(p.status)}</td><td>${formatDate(p.order_date)}</td><td>${formatDate(p.deleted_at)}</td><td>${actionBtn('purchase_order', p.id)}</td></tr>`).join('') : '<tr><td colspan="5" style="text-align:center;color:#64748b;">No deleted purchase orders.</td></tr>'}
+      </tbody></table></div>
+    </div>`;
+}
+
+window.restoreTrashItem = async function(docType, docId) {
+  try {
+    await apiRequest(`/api/v1/trash/${docType}/${docId}/restore`, { method: "POST" });
+    showToast("Document restored.", "success");
+    renderCurrentPage();
+  } catch (_) {}
+};
+
+window.purgeTrash = async function() {
+  if (!confirm("Permanently delete all trashed documents older than 15 days?")) return;
+  try {
+    await apiRequest("/api/v1/trash/purge", { method: "POST" });
+    showToast("Expired trash purged.", "success");
+    renderCurrentPage();
+  } catch (_) {}
 };
 
 // CREATE PR MODAL (Manager Portal)
@@ -1532,12 +1720,6 @@ window.openCreatePOModal = async function() {
         </div>
       </div>
 
-      <div class="form-group">
-        <label class="form-label">Approval</label>
-        <label style="margin-right:16px"><input type="radio" name="mgr-po-approval" value="true" checked> Manager approval required</label>
-        <label><input type="radio" name="mgr-po-approval" value="false"> Auto-approve (no manager approval required)</label>
-      </div>
-
       <h4 style="margin: 16px 0 8px;">Order Line Items</h4>
       <div id="po-lines-container"></div>
       <button type="button" class="btn btn-secondary btn-sm" onclick="addPOLineRow()" style="margin-bottom:16px;">+ Add Line</button>
@@ -1567,7 +1749,7 @@ window.openCreatePOModal = async function() {
     const delivery_date = document.getElementById("po-delivery-date").value || null;
     const payment_terms = document.getElementById("po-payment-terms").value;
     const delivery_terms = document.getElementById("po-delivery-terms").value;
-    const approval_required = document.querySelector('input[name="mgr-po-approval"]:checked').value === "true";
+    const approval_required = false;
 
     const lineRows = document.querySelectorAll(".po-line-row");
     const lines = [];
@@ -2169,7 +2351,7 @@ window.viewPODetail = async function(poId) {
     <h4>Line Items</h4>
     <div class="table-responsive" style="margin-top:8px;">
       <table class="table">
-        <thead><tr><th>Item</th><th>Qty</th><th>Received</th><th>Rate</th><th>GST %</th><th>Total</th></tr></thead>
+        <thead><tr><th>Item</th><th>Qty</th><th>Received</th><th>Rate</th><th>GST %</th><th>Total</th><th>Action</th></tr></thead>
         <tbody>
           ${po.lines.map(l => `
             <tr>
@@ -2179,12 +2361,32 @@ window.viewPODetail = async function(poId) {
               <td>${formatCurrency(l.rate)}</td>
               <td>${l.tax_percent}%</td>
               <td><strong>${formatCurrency(l.line_total)}</strong></td>
+              <td>${po.status === 'draft' ? `<button class="btn btn-danger btn-sm" onclick="deletePOLine(${jsArg(po.id)}, ${jsArg(l.id)}, ${jsArg(l.item_name_snapshot)})">Delete</button>` : '-'}</td>
             </tr>
           `).join("")}
         </tbody>
       </table>
     </div>
   `);
+};
+
+window.deletePOLine = async function(poId, lineId, itemName) {
+  if (!confirm(`Delete line item "${itemName}" from this purchase order?`)) return;
+  try {
+    await apiRequest(`/api/v1/purchase-orders/${poId}/lines/${lineId}`, { method: "DELETE" });
+    showToast("Line item deleted.", "success");
+    await viewPODetail(poId);
+    renderCurrentPage();
+  } catch (_) {}
+};
+
+window.deletePOAction = async function(poId, poNumber) {
+  if (!confirm(`Delete purchase order ${poNumber}? This cannot be undone.`)) return;
+  try {
+    await apiRequest(`/api/v1/purchase-orders/${poId}`, { method: "DELETE" });
+    showToast("Purchase order deleted.", "success");
+    renderCurrentPage();
+  } catch (_) {}
 };
 
 window.cancelPOModal = function(poId, poNumber) {
