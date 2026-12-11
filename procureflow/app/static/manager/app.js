@@ -21,6 +21,16 @@ function jsArg(value) {
     .replace(/"/g, "&quot;");
 }
 
+function renderPager(page, pageSize, total, changeFn) {
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  return `<div style="display:flex;justify-content:space-between;align-items:center;padding:12px;border-top:1px solid #e2e8f0;">
+    <span style="color:#64748b;font-size:13px;">${Number(total).toLocaleString()} records ,  page ${page} of ${pages}</span>
+    <div style="display:flex;gap:8px;">
+      <button class="btn btn-secondary btn-sm" onclick="${changeFn}(-1)" ${page <= 1 ? "disabled" : ""}>Previous</button>
+      <button class="btn btn-secondary btn-sm" onclick="${changeFn}(1)" ${page >= pages ? "disabled" : ""}>Next</button>
+    </div></div>`;
+}
+
 window.closeModal = function() {
   document.getElementById("app-modal").classList.remove("active");
 };
@@ -360,7 +370,10 @@ async function renderApprovals(container) {
 
 // 3. REQUISITIONS
 async function renderRequisitions(container) {
-  const prs = await apiRequest("/api/v1/requisitions");
+  window.prsPage = window.prsPage || 1;
+  const data = await apiRequest(`/api/v1/requisitions?page=${window.prsPage}&page_size=50`);
+  if (data.items.length === 0 && data.page > 1) { window.prsPage = data.page - 1; return renderRequisitions(container); }
+  const prs = data.items;
 
   container.innerHTML = `
     <div class="page-header">
@@ -407,9 +420,15 @@ async function renderRequisitions(container) {
           </tbody>
         </table>
       </div>
+      ${renderPager(data.page, data.page_size, data.total, "changePRsPage")}
     </div>
   `;
 }
+
+window.changePRsPage = function(delta) {
+  window.prsPage = Math.max(1, (window.prsPage || 1) + delta);
+  renderCurrentPage();
+};
 
 window.managerItemsPage = 1;
 window.managerItemsQuery = "";
@@ -427,7 +446,10 @@ window.changeItemsPage = async function(delta) {
 
 // 4. ENQUIRIES (RFQ)
 async function renderEnquiries(container) {
-  const enquiries = await apiRequest("/api/v1/enquiries");
+  window.enquiriesPage = window.enquiriesPage || 1;
+  const data = await apiRequest(`/api/v1/enquiries?page=${window.enquiriesPage}&page_size=50`);
+  if (data.items.length === 0 && data.page > 1) { window.enquiriesPage = data.page - 1; return renderEnquiries(container); }
+  const enquiries = data.items;
 
   container.innerHTML = `
     <div class="page-header">
@@ -468,12 +490,22 @@ async function renderEnquiries(container) {
           </tbody>
         </table>
       </div>
+      ${renderPager(data.page, data.page_size, data.total, "changeEnquiriesPage")}
     </div>
   `;
 }
 
+window.changeEnquiriesPage = function(delta) {
+  window.enquiriesPage = Math.max(1, (window.enquiriesPage || 1) + delta);
+  renderCurrentPage();
+};
+
 window.openCreateEnquiryModal = async function() {
-  const [prs, vendors] = await Promise.all([apiRequest("/api/v1/requisitions"), apiRequest("/api/v1/vendors")]);
+  const [prsData, vendors] = await Promise.all([
+    apiRequest("/api/v1/requisitions?status=approved,in_progress&page=1&page_size=500"),
+    apiRequest("/api/v1/vendors")
+  ]);
+  const prs = prsData.items || prsData;
   if (!vendors.length) { showToast("Add a vendor before creating an enquiry.", "error"); return; }
   const openPRs = prs.filter(p => ["approved", "in_progress"].includes(p.status));
   openModal("Create Enquiry", `<form id="mgr-enq-form">
@@ -642,8 +674,13 @@ window.recordVendorQuote = async function(enquiryId, vendorId, vendorName) {
 
 // 5. PURCHASE ORDERS
 async function renderPOs(container) {
-  const [pos,lrs] = await Promise.all([apiRequest("/api/v1/purchase-orders"),apiRequest("/api/v1/lrs")]);
-  const lrsByPo = lrs.reduce((map,lr)=>{ (map[lr.purchase_order_id] ||= []).push(lr); return map; }, {});
+  window.posPage = window.posPage || 1;
+  const posData = await apiRequest(`/api/v1/purchase-orders?page=${window.posPage}&page_size=50`);
+  if (posData.items.length === 0 && posData.page > 1) { window.posPage = posData.page - 1; return renderPOs(container); }
+  const pos = posData.items;
+  const poIds = pos.map(p => p.id).join(",");
+  const lrsData = poIds ? await apiRequest(`/api/v1/lrs?po_ids=${poIds}&page=1&page_size=500`) : { items: [] };
+  const lrsByPo = (lrsData.items || []).reduce((map,lr)=>{ (map[lr.purchase_order_id] ||= []).push(lr); return map; }, {});
 
   container.innerHTML = `
     <div class="page-header">
@@ -691,14 +728,25 @@ async function renderPOs(container) {
           </tbody>
         </table>
       </div>
+      ${renderPager(posData.page, posData.page_size, posData.total, "changePOsPage")}
     </div>
   `;
 }
 
+window.changePOsPage = function(delta) {
+  window.posPage = Math.max(1, (window.posPage || 1) + delta);
+  renderCurrentPage();
+};
+
 // 6. GOODS RECEIPT (GRN)
 async function renderGRNs(container) {
-  const [grns, lrs] = await Promise.all([apiRequest("/api/v1/grns"), apiRequest("/api/v1/lrs")]);
-  const lrsByPo = lrs.reduce((map,lr)=>{ (map[lr.purchase_order_id] ||= []).push(lr); return map; }, {});
+  window.grnsPage = window.grnsPage || 1;
+  const grnsData = await apiRequest(`/api/v1/grns?page=${window.grnsPage}&page_size=50`);
+  if (grnsData.items.length === 0 && grnsData.page > 1) { window.grnsPage = grnsData.page - 1; return renderGRNs(container); }
+  const grns = grnsData.items;
+  const poIds = [...new Set(grns.map(g => g.purchase_order_id))].join(",");
+  const lrsData = poIds ? await apiRequest(`/api/v1/lrs?po_ids=${poIds}&page=1&page_size=500`) : { items: [] };
+  const lrsByPo = (lrsData.items || []).reduce((map,lr)=>{ (map[lr.purchase_order_id] ||= []).push(lr); return map; }, {});
 
   container.innerHTML = `
     <div class="page-header">
@@ -742,9 +790,15 @@ async function renderGRNs(container) {
           </tbody>
         </table>
       </div>
+      ${renderPager(grnsData.page, grnsData.page_size, grnsData.total, "changeGRNsPage")}
     </div>
   `;
 }
+
+window.changeGRNsPage = function(delta) {
+  window.grnsPage = Math.max(1, (window.grnsPage || 1) + delta);
+  renderCurrentPage();
+};
 
 window.deleteGRNAction = async function(grnId, grnNumber) {
   if (!confirm(`Delete GRN ${grnNumber}? It will be moved to Trash for 15 days.`)) return;
@@ -982,11 +1036,15 @@ async function renderReports(container) {
 
 // LORRY RECEIPTS: each LR is linked to its PO and inherits the PO vendor.
 async function renderLRs(container) {
-  const [lrs, pos] = await Promise.all([
-    apiRequest("/api/v1/lrs"),
-    apiRequest("/api/v1/purchase-orders")
+  window.lrsPage = window.lrsPage || 1;
+  const [lrsData, posData] = await Promise.all([
+    apiRequest(`/api/v1/lrs?page=${window.lrsPage}&page_size=50`),
+    apiRequest("/api/v1/purchase-orders?status=approved,sent,part_received,received,closed&page=1&page_size=500")
   ]);
-  const eligible = pos.filter(po => ['approved','sent','part_received','received','closed'].includes(po.status));
+  if (lrsData.items.length === 0 && lrsData.page > 1) { window.lrsPage = lrsData.page - 1; return renderLRs(container); }
+  const lrs = lrsData.items;
+  const pos = (posData.items || posData || []).filter(po => ['approved','sent','part_received','received','closed'].includes(po.status));
+  const eligible = pos;
   container.innerHTML = `
     <div class="page-header">
       <div>${exportButtons('lrs')}</div>
@@ -1002,9 +1060,14 @@ async function renderLRs(container) {
         <td><span style="text-transform:capitalize;">${escapeHtml(lr.payment_status)}</span><br>${formatCurrency(lr.payment_amount || 0)}${lr.payment_date ? ` ,  ${formatDate(lr.payment_date)}` : ''}</td>
         <td>${lr.document_filename ? `<a class="btn btn-secondary btn-sm" href="/api/v1/lrs/${lr.id}/document">Open LR</a>` : ''} <button class="btn btn-danger btn-sm" onclick="deleteLRAction(${jsArg(lr.id)}, ${jsArg(lr.number)})">Delete</button></td>
       </tr>`).join('') : '<tr><td colspan="6" style="text-align:center;color:#64748b;">No LRs recorded. Attach an LR to an authorized PO to start tracking.</td></tr>'}
-    </tbody></table></div></div>`;
+    </tbody></table></div>${renderPager(lrsData.page, lrsData.page_size, lrsData.total, "changeLRsPage")}</div>`;
   window.eligibleLRPOs = eligible;
 }
+
+window.changeLRsPage = function(delta) {
+  window.lrsPage = Math.max(1, (window.lrsPage || 1) + delta);
+  renderCurrentPage();
+};
 
 window.openNewLRModal = function() {
   const pos = window.eligibleLRPOs || [];
@@ -1236,7 +1299,9 @@ async function renderSettings(container) {
 
 // 12. AUDIT TRAIL
 async function renderAudit(container) {
-  const logs = await apiRequest("/api/v1/audit?limit=100");
+  window.auditPage = window.auditPage || 1;
+  const auditData = await apiRequest(`/api/v1/audit?page=${window.auditPage}&page_size=50`);
+  const logs = auditData.items || auditData;
 
   container.innerHTML = `
     <div class="card">
@@ -1266,9 +1331,15 @@ async function renderAudit(container) {
           </tbody>
         </table>
       </div>
+      ${renderPager(auditData.page, auditData.page_size, auditData.total, "changeAuditPage")}
     </div>
   `;
 }
+
+window.changeAuditPage = function(delta) {
+  window.auditPage = Math.max(1, (window.auditPage || 1) + delta);
+  renderCurrentPage();
+};
 
 // --- Modals and Actions ---
 
@@ -1941,7 +2012,8 @@ window.confirmApprovePO = async function(poId) {
 
 // CREATE GRN MODAL
 window.openCreateGRNModal = async function() {
-  const pos = await apiRequest("/api/v1/purchase-orders");
+  const posData = await apiRequest("/api/v1/purchase-orders?status=approved,sent,part_received&page=1&page_size=500");
+  const pos = posData.items || posData;
   const eligiblePOs = pos.filter(p => ["approved", "sent", "part_received"].includes(p.status));
 
   openModal("Post Goods Receipt Note (GRN)", `

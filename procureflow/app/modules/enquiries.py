@@ -40,11 +40,16 @@ class ConvertEnquiryRequest(BaseModel):
     delivery_date: Optional[str] = None
 
 @router.get("")
-def list_enquiries(user: dict = Depends(get_current_user)):
+def list_enquiries(
+    page: Optional[int] = Query(None, ge=1),
+    page_size: int = Query(50, ge=1, le=500),
+    user: dict = Depends(get_current_user)
+):
     require_procure_access(user)
     conn = get_connection()
     cursor = conn.cursor()
-    cursor.execute("""
+
+    select_sql = """
     SELECT e.*, v.name as awarded_vendor_name, p.full_name as creator_name,
            COALESCE(vc.vendor_count, 0) as vendor_count
     FROM enquiries e
@@ -55,9 +60,26 @@ def list_enquiries(user: dict = Depends(get_current_user)):
         FROM enquiry_vendors
         GROUP BY enquiry_id
     ) vc ON vc.enquiry_id = e.id
-    WHERE e.deleted_at IS NULL
-    ORDER BY e.created_at DESC
-    """)
+    """
+
+    if page is not None:
+        total = cursor.execute(
+            "SELECT COUNT(*) FROM enquiries e WHERE e.deleted_at IS NULL"
+        ).fetchone()[0]
+        cursor.execute(
+            select_sql + " WHERE e.deleted_at IS NULL ORDER BY e.created_at DESC LIMIT ? OFFSET ?",
+            [page_size, (page - 1) * page_size],
+        )
+        rows = [dict(r) for r in cursor.fetchall()]
+        return {
+            "items": rows,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "has_more": page * page_size < total,
+        }
+
+    cursor.execute(select_sql + " WHERE e.deleted_at IS NULL ORDER BY e.created_at DESC")
     return [dict(r) for r in cursor.fetchall()]
 
 @router.get("/{enq_id}")

@@ -21,6 +21,16 @@ function jsArg(value) {
     .replace(/"/g, "&quot;");
 }
 
+function renderPager(page, pageSize, total, changeFn) {
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  return `<div style="display:flex;justify-content:space-between;align-items:center;padding:12px;border-top:1px solid #e2e8f0;">
+    <span style="color:#64748b;font-size:13px;">${Number(total).toLocaleString()} records ,  page ${page} of ${pages}</span>
+    <div style="display:flex;gap:8px;">
+      <button class="btn btn-secondary btn-sm" onclick="${changeFn}(-1)" ${page <= 1 ? "disabled" : ""}>Previous</button>
+      <button class="btn btn-secondary btn-sm" onclick="${changeFn}(1)" ${page >= pages ? "disabled" : ""}>Next</button>
+    </div></div>`;
+}
+
 window.closeModal = function() {
   document.getElementById("app-modal").classList.remove("active");
 };
@@ -141,12 +151,20 @@ async function renderCurrentPage() {
 }
 
 async function renderEmployeeEnquiries(container) {
-  const enquiries = await apiRequest("/api/v1/enquiries");
+  window.empEnquiriesPage = window.empEnquiriesPage || 1;
+  const data = await apiRequest(`/api/v1/enquiries?page=${window.empEnquiriesPage}&page_size=50`);
+  if (data.items.length === 0 && data.page > 1) { window.empEnquiriesPage = data.page - 1; return renderEmployeeEnquiries(container); }
+  const enquiries = data.items;
   container.innerHTML = `<div class="page-header"><div></div><button class="btn btn-primary" onclick="openEmployeeEnquiryModal()">+ Create Enquiry</button></div>
     <div class="card"><div class="table-responsive"><table class="table"><thead><tr><th>Number</th><th>Subject</th><th>Vendors</th><th>Status</th><th>Action</th></tr></thead><tbody>
     ${enquiries.map(e => `<tr><td>${escapeHtml(e.number)}</td><td>${escapeHtml(e.subject)}</td><td>${e.vendor_count}</td><td>${renderStatusBadge(e.status)}</td><td><button class="btn btn-secondary btn-sm" onclick="viewEmployeeEnquiryDetail(${jsArg(e.id)})">View</button>${e.status==='awarded'?` <button class="btn btn-primary btn-sm" onclick="employeeConvertEnquiryToPO('${e.id}', ${jsArg(e.number)})">Convert to PO</button>`:''}${(e.created_by===currentUser.id || currentUser.role==='manager')?` <button class="btn btn-danger btn-sm" onclick="deleteEmployeeEnquiry(${jsArg(e.id)}, ${jsArg(e.number)})">Delete</button>`:''}</td></tr>`).join("") || '<tr><td colspan="5">No enquiries yet.</td></tr>'}
-    </tbody></table></div></div>`;
+    </tbody></table></div>${renderPager(data.page, data.page_size, data.total, "changeEmpEnquiriesPage")}</div>`;
 }
+
+window.changeEmpEnquiriesPage = function(delta) {
+  window.empEnquiriesPage = Math.max(1, (window.empEnquiriesPage || 1) + delta);
+  renderCurrentPage();
+};
 
 window.employeeConvertEnquiryToPO = async function(enquiryId, number) {
   const enq = await apiRequest(`/api/v1/enquiries/${enquiryId}`);
@@ -192,7 +210,11 @@ window.deleteEmployeeEnquiry = async function(enquiryId, enquiryNumber) {
 };
 
 window.openEmployeeEnquiryModal = async function(sourcePRId = "") {
-  const [prs, vendors] = await Promise.all([apiRequest("/api/v1/requisitions"), apiRequest("/api/v1/vendors")]);
+  const [prsData, vendors] = await Promise.all([
+    apiRequest("/api/v1/requisitions?status=approved,in_progress&page=1&page_size=500"),
+    apiRequest("/api/v1/vendors")
+  ]);
+  const prs = prsData.items || prsData;
   const openPRs=prs.filter(p=>['approved','in_progress'].includes(p.status));
   openModal("Create Enquiry", `<form id="emp-enq-form"><div class="form-group"><label class="form-label">Approved Requisition (optional)</label><select id="emp-enq-pr" class="form-select"><option value="">Create a manual enquiry</option>${openPRs.map(p => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.number)} - ${escapeHtml(p.purpose)}</option>`).join("")}</select></div>
     <div class="form-group"><label class="form-label">Subject *</label><input id="emp-enq-subject" class="form-input" required placeholder="Request for quotation"></div>
@@ -212,11 +234,22 @@ window.openEmployeeEnquiryModal = async function(sourcePRId = "") {
 };
 
 async function renderEmployeePOs(container) {
-  const pos = await apiRequest("/api/v1/purchase-orders");
-  window.employeeLRPOs=pos.filter(p=>['approved','sent','part_received','received','closed'].includes(p.status));
+  window.empPOsPage = window.empPOsPage || 1;
+  const [data, eligibleData] = await Promise.all([
+    apiRequest(`/api/v1/purchase-orders?page=${window.empPOsPage}&page_size=50`),
+    apiRequest("/api/v1/purchase-orders?status=approved,sent,part_received,received,closed&page=1&page_size=500")
+  ]);
+  if (data.items.length === 0 && data.page > 1) { window.empPOsPage = data.page - 1; return renderEmployeePOs(container); }
+  const pos = data.items;
+  window.employeeLRPOs=(eligibleData.items || eligibleData).filter(p=>['approved','sent','part_received','received','closed'].includes(p.status));
   container.innerHTML = `<div class="page-header"><div></div><button class="btn btn-primary" onclick="openEmployeePOModal()">+ Create Purchase Order</button></div><div class="card"><div class="table-responsive"><table class="table"><thead><tr><th>Number</th><th>Vendor</th><th>Date</th><th>Status</th><th>Action</th></tr></thead><tbody>
-    ${pos.map(p => `<tr><td>${escapeHtml(p.number)}</td><td>${escapeHtml(p.vendor_name)}</td><td>${formatDate(p.order_date)}</td><td>${renderStatusBadge(p.status)}</td><td><button class="btn btn-secondary btn-sm" onclick="viewEmployeePODetail(${jsArg(p.id)})">View</button>${p.status === "draft" ? ` <button class="btn btn-primary btn-sm" onclick="submitEmployeePO('${escapeHtml(p.id)}')">Submit</button>` : ""}${['approved','sent','part_received','received','closed'].includes(p.status)?` <button class="btn btn-secondary btn-sm" onclick="openEmployeeLRModal('${escapeHtml(p.id)}')">Attach LR</button>`:''}${(p.created_by===currentUser.id || currentUser.role==='manager')?` <button class="btn btn-danger btn-sm" onclick="deleteEmployeePO(${jsArg(p.id)}, ${jsArg(p.number)})">Delete</button>`:''}</td></tr>`).join("") || '<tr><td colspan="5">No purchase orders yet.</td></tr>'}</tbody></table></div></div>`;
+    ${pos.map(p => `<tr><td>${escapeHtml(p.number)}</td><td>${escapeHtml(p.vendor_name)}</td><td>${formatDate(p.order_date)}</td><td>${renderStatusBadge(p.status)}</td><td><button class="btn btn-secondary btn-sm" onclick="viewEmployeePODetail(${jsArg(p.id)})">View</button>${p.status === "draft" ? ` <button class="btn btn-primary btn-sm" onclick="submitEmployeePO('${escapeHtml(p.id)}')">Submit</button>` : ""}${['approved','sent','part_received','received','closed'].includes(p.status)?` <button class="btn btn-secondary btn-sm" onclick="openEmployeeLRModal('${escapeHtml(p.id)}')">Attach LR</button>`:''}${(p.created_by===currentUser.id || currentUser.role==='manager')?` <button class="btn btn-danger btn-sm" onclick="deleteEmployeePO(${jsArg(p.id)}, ${jsArg(p.number)})">Delete</button>`:''}</td></tr>`).join("") || '<tr><td colspan="5">No purchase orders yet.</td></tr>'}</tbody></table></div>${renderPager(data.page, data.page_size, data.total, "changeEmpPOsPage")}</div>`;
 }
+
+window.changeEmpPOsPage = function(delta) {
+  window.empPOsPage = Math.max(1, (window.empPOsPage || 1) + delta);
+  renderCurrentPage();
+};
 
 window.openEmployeePOModal = async function() {
   const [vendors, items] = await Promise.all([apiRequest("/api/v1/vendors"), apiRequest("/api/v1/items")]);
@@ -268,10 +301,20 @@ window.deleteEmployeePO = async function(poId, poNumber) {
 };
 
 async function renderEmployeeGRNs(container) {
-  const [grns,lrs]=await Promise.all([apiRequest("/api/v1/grns"),apiRequest("/api/v1/lrs")]);
-  const lrsByPo=lrs.reduce((map,lr)=>{(map[lr.purchase_order_id]||=[]).push(lr);return map;},{});
-  container.innerHTML=`<div class="page-header"><button class="btn btn-secondary" onclick="navigateTo('lrs')">Manage LRs & payments</button><button class="btn btn-primary" onclick="openEmployeeGRNModal()">+ Post GRN</button></div><div class="card"><div class="table-responsive"><table class="table"><thead><tr><th>GRN</th><th>PO</th><th>Vendor</th><th>Date</th><th>Status</th><th>Transport LRs</th><th>Actions</th></tr></thead><tbody>${grns.map(g=>{const attached=lrsByPo[g.purchase_order_id]||[];return `<tr><td>${escapeHtml(g.number)}</td><td>${escapeHtml(g.po_number)}</td><td>${escapeHtml(g.vendor_name)}</td><td>${formatDate(g.received_date)}</td><td>${renderStatusBadge(g.status)}</td><td>${attached.map(lr=>`<div><strong>${escapeHtml(lr.number)}</strong>${lr.document_filename?` ,  <a href="/api/v1/lrs/${lr.id}/document">Document</a>`:''}</div>`).join('')||'<span style="color:#64748b;">None attached</span>'}<br><button class="btn btn-secondary btn-sm" onclick="openEmployeeLRModal('${g.purchase_order_id}')">+ Attach LR</button></td><td>${(g.received_by===currentUser.id || currentUser.role==='manager')?`<button class="btn btn-danger btn-sm" onclick="deleteEmployeeGRN(${jsArg(g.id)}, ${jsArg(g.number)})">Delete</button>`:'-'}</td></tr>`}).join("")||'<tr><td colspan="7">No goods receipts yet.</td></tr>'}</tbody></table></div></div>`;
+  window.empGRNsPage = window.empGRNsPage || 1;
+  const grnsData = await apiRequest(`/api/v1/grns?page=${window.empGRNsPage}&page_size=50`);
+  if (grnsData.items.length === 0 && grnsData.page > 1) { window.empGRNsPage = grnsData.page - 1; return renderEmployeeGRNs(container); }
+  const grns = grnsData.items;
+  const poIds = [...new Set(grns.map(g => g.purchase_order_id))].join(",");
+  const lrsData = poIds ? await apiRequest(`/api/v1/lrs?po_ids=${poIds}&page=1&page_size=500`) : { items: [] };
+  const lrsByPo=(lrsData.items || []).reduce((map,lr)=>{(map[lr.purchase_order_id]||=[]).push(lr);return map;},{});
+  container.innerHTML=`<div class="page-header"><button class="btn btn-secondary" onclick="navigateTo('lrs')">Manage LRs & payments</button><button class="btn btn-primary" onclick="openEmployeeGRNModal()">+ Post GRN</button></div><div class="card"><div class="table-responsive"><table class="table"><thead><tr><th>GRN</th><th>PO</th><th>Vendor</th><th>Date</th><th>Status</th><th>Transport LRs</th><th>Actions</th></tr></thead><tbody>${grns.map(g=>{const attached=lrsByPo[g.purchase_order_id]||[];return `<tr><td>${escapeHtml(g.number)}</td><td>${escapeHtml(g.po_number)}</td><td>${escapeHtml(g.vendor_name)}</td><td>${formatDate(g.received_date)}</td><td>${renderStatusBadge(g.status)}</td><td>${attached.map(lr=>`<div><strong>${escapeHtml(lr.number)}</strong>${lr.document_filename?` ,  <a href="/api/v1/lrs/${lr.id}/document">Document</a>`:''}</div>`).join('')||'<span style="color:#64748b;">None attached</span>'}<br><button class="btn btn-secondary btn-sm" onclick="openEmployeeLRModal('${g.purchase_order_id}')">+ Attach LR</button></td><td>${(g.received_by===currentUser.id || currentUser.role==='manager')?`<button class="btn btn-danger btn-sm" onclick="deleteEmployeeGRN(${jsArg(g.id)}, ${jsArg(g.number)})">Delete</button>`:'-'}</td></tr>`}).join("")||'<tr><td colspan="7">No goods receipts yet.</td></tr>'}</tbody></table></div>${renderPager(grnsData.page, grnsData.page_size, grnsData.total, "changeEmpGRNsPage")}</div>`;
 }
+
+window.changeEmpGRNsPage = function(delta) {
+  window.empGRNsPage = Math.max(1, (window.empGRNsPage || 1) + delta);
+  renderCurrentPage();
+};
 
 window.deleteEmployeeGRN = async function(grnId, grnNumber) {
   if (!confirm(`Delete GRN ${grnNumber}? It will be moved to Trash for 15 days.`)) return;
@@ -283,13 +326,24 @@ window.deleteEmployeeGRN = async function(grnId, grnNumber) {
 };
 
 async function renderEmployeeLRs(container) {
-  const [lrs,pos]=await Promise.all([apiRequest('/api/v1/lrs'),apiRequest('/api/v1/purchase-orders')]);
-  window.employeeLRPOs=pos.filter(p=>['approved','sent','part_received','received','closed'].includes(p.status));
+  window.empLRsPage = window.empLRsPage || 1;
+  const [lrsData,posData]=await Promise.all([
+    apiRequest(`/api/v1/lrs?page=${window.empLRsPage}&page_size=50`),
+    apiRequest("/api/v1/purchase-orders?status=approved,sent,part_received,received,closed&page=1&page_size=500")
+  ]);
+  if (lrsData.items.length === 0 && lrsData.page > 1) { window.empLRsPage = lrsData.page - 1; return renderEmployeeLRs(container); }
+  const lrs=lrsData.items;
+  window.employeeLRPOs=(posData.items || posData).filter(p=>['approved','sent','part_received','received','closed'].includes(p.status));
   container.innerHTML=`<div class="page-header"><p style="color:#64748b;">Attach the transport receipt after pickup. Track follow-up contacts and transport payments here.</p><button class="btn btn-primary" onclick="openEmployeeLRModal()">+ Attach LR to PO</button></div>
     <div class="card"><div class="table-responsive"><table class="table"><thead><tr><th>LR / Date</th><th>PO</th><th>Vendor</th><th>Transporter / Contact</th><th>Payment</th><th>Document / Action</th></tr></thead><tbody>
     ${lrs.map(lr=>`<tr><td><strong>${escapeHtml(lr.number)}</strong><br>${formatDate(lr.lr_date)}</td><td>${escapeHtml(lr.po_number)}</td><td>${escapeHtml(lr.vendor_name)}</td><td>${escapeHtml(lr.transporter_name||'-')}<br>${escapeHtml(lr.transporter_contact||'-')}</td><td>${escapeHtml(lr.payment_status)} ,  ${formatCurrency(lr.payment_amount||0)}${lr.payment_date?`<br>${formatDate(lr.payment_date)}`:''}</td><td>${lr.document_filename?`<a href="/api/v1/lrs/${lr.id}/document" class="btn btn-secondary btn-sm">View LR</a>`:''}<button class="btn btn-secondary btn-sm" onclick="editEmployeeLR('${lr.id}',${jsArg(lr.payment_status)},${Number(lr.payment_amount||0)},${jsArg(lr.payment_date||'')},${jsArg(lr.payment_reference||'')},${jsArg(lr.transporter_name||'')},${jsArg(lr.transporter_contact||'')})">Update</button>${(lr.created_by===currentUser.id || currentUser.role==='manager')?` <button class="btn btn-danger btn-sm" onclick="deleteEmployeeLR(${jsArg(lr.id)}, ${jsArg(lr.number)})">Delete</button>`:''}</td></tr>`).join('')||'<tr><td colspan="6" style="text-align:center;color:#64748b;">No LRs attached to POs yet.</td></tr>'}
-    </tbody></table></div></div>`;
+    </tbody></table></div>${renderPager(lrsData.page, lrsData.page_size, lrsData.total, "changeEmpLRsPage")}</div>`;
 }
+
+window.changeEmpLRsPage = function(delta) {
+  window.empLRsPage = Math.max(1, (window.empLRsPage || 1) + delta);
+  renderCurrentPage();
+};
 
 window.deleteEmployeeLR = async function(lrId, lrNumber) {
   if (!confirm(`Delete LR ${lrNumber}? It will be moved to Trash for 15 days.`)) return;
@@ -318,7 +372,7 @@ window.editEmployeeLR=function(id,paymentStatus,amount,date,reference,transporte
   document.getElementById('employee-lr-edit').addEventListener('submit',async e=>{e.preventDefault();try{await apiRequest(`/api/v1/lrs/${id}`,{method:'PATCH',body:JSON.stringify({payment_status:document.getElementById('elr-status').value,payment_amount:Number(document.getElementById('elr-amount').value||0),payment_date:document.getElementById('elr-payment-date').value||null,payment_reference:document.getElementById('elr-reference').value||null,transporter_name:document.getElementById('elr-edit-transporter').value||null,transporter_contact:document.getElementById('elr-edit-contact').value||null})});showToast('LR updated.','success');closeModal();renderCurrentPage();}catch(_){}});
 };
 window.openEmployeeGRNModal=async function(){
-  const pos=await apiRequest("/api/v1/purchase-orders");const eligible=pos.filter(p=>["approved","sent","part_received"].includes(p.status));
+  const posData=await apiRequest("/api/v1/purchase-orders?status=approved,sent,part_received&page=1&page_size=500");const pos=posData.items||posData;const eligible=pos.filter(p=>["approved","sent","part_received"].includes(p.status));
   openModal("Post Goods Receipt",`<form id="emp-grn-form"><div class="form-group"><label class="form-label">Purchase Order *</label><select id="emp-grn-po" class="form-select" required onchange="loadEmployeeGRNLines(this.value)"><option value="">Select PO</option>${eligible.map(p=>`<option value="${escapeHtml(p.id)}">${escapeHtml(p.number)} - ${escapeHtml(p.vendor_name)}</option>`).join("")}</select></div><div class="form-group"><label class="form-label">Received Date *</label><input id="emp-grn-date" type="date" class="form-input" required value="${new Date().toISOString().slice(0,10)}"></div><div id="emp-grn-lines" class="form-group">Select a PO to enter received quantities.</div><div style="display:flex;justify-content:flex-end;gap:8px"><button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button><button class="btn btn-primary">Post GRN</button></div></form>`);
   document.getElementById("emp-grn-form").addEventListener("submit",async e=>{e.preventDefault();try{const purchase_order_id=document.getElementById("emp-grn-po").value;const lines=[...document.querySelectorAll(".emp-grn-line")].map(row=>{const received_qty=Number(row.querySelector("input").value)||0;return {po_line_id:row.dataset.lineId,received_qty,accepted_qty:received_qty,rejected_qty:0};}).filter(line=>line.received_qty>0);if(!lines.length)return showToast("Enter at least one received quantity.","error");const res=await apiRequest("/api/v1/grns",{method:"POST",body:JSON.stringify({purchase_order_id,received_date:document.getElementById("emp-grn-date").value,lines})});showToast(`GRN ${res.number} posted.`,"success");closeModal();renderCurrentPage();}catch(_){}});
 };
@@ -656,7 +710,10 @@ window.savePR = async function(submitImmediately) {
 
 // 3. MY REQUISITIONS
 async function renderMyRequisitions(container) {
-  const prs = await apiRequest("/api/v1/requisitions");
+  window.empPRsPage = window.empPRsPage || 1;
+  const data = await apiRequest(`/api/v1/requisitions?page=${window.empPRsPage}&page_size=50`);
+  if (data.items.length === 0 && data.page > 1) { window.empPRsPage = data.page - 1; return renderMyRequisitions(container); }
+  const prs = data.items;
 
   container.innerHTML = `
     <div class="page-header">
@@ -696,9 +753,15 @@ async function renderMyRequisitions(container) {
           </tbody>
         </table>
       </div>
+      ${renderPager(data.page, data.page_size, data.total, "changeEmpPRsPage")}
     </div>
   `;
 }
+
+window.changeEmpPRsPage = function(delta) {
+  window.empPRsPage = Math.max(1, (window.empPRsPage || 1) + delta);
+  renderCurrentPage();
+};
 
 window.submitDraftPR = async function(prId) {
   try {

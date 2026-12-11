@@ -33,25 +33,48 @@ class GRNVoidAction(BaseModel):
     reason: str
 
 @router.get("")
-def list_grns(po_id: Optional[str] = None, user: dict = Depends(get_current_user)):
+def list_grns(
+    po_id: Optional[str] = None,
+    page: Optional[int] = Query(None, ge=1),
+    page_size: int = Query(50, ge=1, le=500),
+    user: dict = Depends(get_current_user)
+):
     require_receive_access(user)
     conn = get_connection()
     cursor = conn.cursor()
-    query = """
+
+    where = "g.deleted_at IS NULL"
+    params = []
+    if po_id:
+        where += " AND g.purchase_order_id = ?"
+        params.append(po_id)
+
+    select_sql = f"""
     SELECT g.*, po.number as po_number, v.name as vendor_name,
            p.full_name as receiver_name
     FROM grns g
     JOIN purchase_orders po ON g.purchase_order_id = po.id
     JOIN vendors v ON po.vendor_id = v.id
     JOIN profiles p ON g.received_by = p.id
-    WHERE g.deleted_at IS NULL
+    WHERE {where}
+    ORDER BY g.created_at DESC
     """
-    params = []
-    if po_id:
-        query += " AND g.purchase_order_id = ?"
-        params.append(po_id)
-    query += " ORDER BY g.created_at DESC"
-    cursor.execute(query, params)
+
+    if page is not None:
+        total = cursor.execute(
+            f"SELECT COUNT(*) FROM grns g WHERE {where}", params
+        ).fetchone()[0]
+        cursor.execute(select_sql + " LIMIT ? OFFSET ?", params + [page_size, (page - 1) * page_size])
+        rows = [dict(r) for r in cursor.fetchall()]
+        return {
+            "items": rows,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "has_more": page * page_size < total,
+        }
+
+    cursor.execute(select_sql, params)
     return [dict(r) for r in cursor.fetchall()]
 
 @router.get("/{grn_id}")

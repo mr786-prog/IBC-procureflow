@@ -43,16 +43,44 @@ class POApprovalAction(BaseModel):
 class POCancelAction(BaseModel):
     reason: str
 
+def _status_clause(column: str, status_filter: Optional[str], params: list) -> str:
+    if not status_filter:
+        return ""
+    statuses = [s.strip() for s in status_filter.split(",") if s.strip()]
+    if not statuses:
+        return ""
+    if len(statuses) == 1:
+        params.append(statuses[0])
+        return f" AND {column} = ?"
+    params.extend(statuses)
+    return f" AND {column} IN ({','.join('?' for _ in statuses)})"
+
+
 @router.get("")
 def list_pos(
     status_filter: Optional[str] = Query(None, alias="status"),
     vendor_id: Optional[str] = None,
+    page: Optional[int] = Query(None, ge=1),
+    page_size: int = Query(50, ge=1, le=500),
     user: dict = Depends(get_current_user)
 ):
     require_procure_access(user)
     conn = get_connection()
     cursor = conn.cursor()
-    query = """
+
+    where = "po.deleted_at IS NULL"
+    params = []
+    where += _status_clause("po.status", status_filter, params)
+    if vendor_id:
+        where += " AND po.vendor_id = ?"
+        params.append(vendor_id)
+
+    if page is not None:
+        total = cursor.execute(
+            f"SELECT COUNT(*) FROM purchase_orders po WHERE {where}", params
+        ).fetchone()[0]
+
+    query = f"""
     SELECT po.*, v.name as vendor_name, v.gstin as vendor_gstin,
            p.full_name as creator_name, app.full_name as approved_by_name,
            COALESCE(lc.line_count, 0) as line_count
@@ -65,22 +93,25 @@ def list_pos(
         FROM po_lines
         GROUP BY purchase_order_id
     ) lc ON lc.purchase_order_id = po.id
-    WHERE po.deleted_at IS NULL
+    WHERE {where}
+    ORDER BY po.created_at DESC
     """
-    params = []
-    if status_filter:
-        query += " AND po.status = ?"
-        params.append(status_filter)
-    if vendor_id:
-        query += " AND po.vendor_id = ?"
-        params.append(vendor_id)
-        
-    query += " ORDER BY po.created_at DESC"
+    if page is not None:
+        query += " LIMIT ? OFFSET ?"
+        params = params + [page_size, (page - 1) * page_size]
     cursor.execute(query, params)
     rows = [dict(r) for r in cursor.fetchall()]
     if user["role"] != "manager":
         for row in rows:
             row.update({"subtotal": None, "tax_total": None, "grand_total": None})
+    if page is not None:
+        return {
+            "items": rows,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "has_more": page * page_size < total,
+        }
     return rows
 
 @router.get("/{po_id}")

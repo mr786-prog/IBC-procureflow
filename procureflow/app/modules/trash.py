@@ -143,31 +143,31 @@ def list_trash(user: dict = Depends(get_current_user)):
     requisitions = [dict(r) for r in cursor.execute(f"""
     SELECT id, number, status, purpose, deleted_at, created_at, requested_by
     FROM requisitions WHERE deleted_at IS NOT NULL{owner_clause("requested_by")}
-    ORDER BY deleted_at DESC
+    ORDER BY deleted_at DESC LIMIT 500
     """, pr_params).fetchall()]
 
     enquiries = [dict(r) for r in cursor.execute(f"""
     SELECT id, number, status, subject, deleted_at, created_at, created_by
     FROM enquiries WHERE deleted_at IS NOT NULL{owner_clause("created_by")}
-    ORDER BY deleted_at DESC
+    ORDER BY deleted_at DESC LIMIT 500
     """, enq_params).fetchall()]
 
     purchase_orders = [dict(r) for r in cursor.execute(f"""
     SELECT id, number, status, order_date, deleted_at, created_at, created_by
     FROM purchase_orders WHERE deleted_at IS NOT NULL{owner_clause("created_by")}
-    ORDER BY deleted_at DESC
+    ORDER BY deleted_at DESC LIMIT 500
     """, po_params).fetchall()]
 
     grns = [dict(r) for r in cursor.execute(f"""
     SELECT id, number, status, received_date, deleted_at, created_at, received_by
     FROM grns WHERE deleted_at IS NOT NULL{owner_clause("received_by")}
-    ORDER BY deleted_at DESC
+    ORDER BY deleted_at DESC LIMIT 500
     """, grn_params).fetchall()]
 
     lrs = [dict(r) for r in cursor.execute(f"""
     SELECT id, number, lr_date, payment_status, deleted_at, created_at, created_by, purchase_order_id
     FROM lrs WHERE deleted_at IS NOT NULL{owner_clause("created_by")}
-    ORDER BY deleted_at DESC
+    ORDER BY deleted_at DESC LIMIT 500
     """, lr_params).fetchall()]
 
     return {

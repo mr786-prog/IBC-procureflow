@@ -3,7 +3,7 @@ import re
 from datetime import datetime, timezone
 from typing import Optional, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, UploadFile, File
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
@@ -34,11 +34,37 @@ class LRUpdate(BaseModel):
     notes: Optional[str] = None
 
 
+def _parse_po_ids(raw: Optional[str]) -> list:
+    if not raw:
+        return []
+    ids = []
+    for part in raw.split(","):
+        candidate = part.strip()
+        if candidate and re.fullmatch(r"[A-Za-z0-9_-]{1,80}", candidate):
+            ids.append(candidate)
+        if len(ids) >= 200:
+            break
+    return ids
+
+
 @router.get("")
-def list_lrs(user: dict = Depends(get_current_user)):
+def list_lrs(
+    po_ids: Optional[str] = Query(None),
+    page: Optional[int] = Query(None, ge=1),
+    page_size: int = Query(50, ge=1, le=500),
+    user: dict = Depends(get_current_user)
+):
     require_receive_access(user)
     conn = get_connection()
-    rows = conn.execute("""
+
+    where = "po.deleted_at IS NULL AND lr.deleted_at IS NULL"
+    params = []
+    po_id_list = _parse_po_ids(po_ids)
+    if po_id_list:
+        where += f" AND lr.purchase_order_id IN ({','.join('?' for _ in po_id_list)})"
+        params.extend(po_id_list)
+
+    select_sql = f"""
         SELECT lr.id, lr.number, lr.purchase_order_id, lr.lr_date, lr.transporter_name,
                lr.transporter_contact, lr.payment_status, lr.payment_amount, lr.payment_date,
                lr.payment_reference, lr.notes, lr.document_filename, lr.created_by, lr.created_at, lr.updated_at,
@@ -47,9 +73,25 @@ def list_lrs(user: dict = Depends(get_current_user)):
         FROM lrs lr
         JOIN purchase_orders po ON po.id = lr.purchase_order_id
         JOIN vendors v ON v.id = po.vendor_id
-        WHERE po.deleted_at IS NULL AND lr.deleted_at IS NULL
+        WHERE {where}
         ORDER BY lr.created_at DESC
-    """).fetchall()
+    """
+
+    if page is not None:
+        total = conn.execute(
+            f"SELECT COUNT(*) FROM lrs lr JOIN purchase_orders po ON po.id = lr.purchase_order_id WHERE {where}",
+            params,
+        ).fetchone()[0]
+        rows = conn.execute(select_sql + " LIMIT ? OFFSET ?", params + [page_size, (page - 1) * page_size]).fetchall()
+        return {
+            "items": [dict(row) for row in rows],
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "has_more": page * page_size < total,
+        }
+
+    rows = conn.execute(select_sql, params).fetchall()
     return [dict(row) for row in rows]
 
 

@@ -31,15 +31,31 @@ class RequisitionCreate(BaseModel):
 class RequisitionAction(BaseModel):
     note: Optional[str] = None
 
+def _status_filter_clause(column: str, status_filter: Optional[str], params: list):
+    """Append a status filter (single value or comma-separated list) to params."""
+    if not status_filter:
+        return ""
+    statuses = [s.strip() for s in status_filter.split(",") if s.strip()]
+    if not statuses:
+        return ""
+    if len(statuses) == 1:
+        params.append(statuses[0])
+        return f" AND {column} = ?"
+    params.extend(statuses)
+    return f" AND {column} IN ({','.join('?' for _ in statuses)})"
+
+
 @router.get("")
 def list_requisitions(
     status_filter: Optional[str] = Query(None, alias="status"),
+    page: Optional[int] = Query(None, ge=1),
+    page_size: int = Query(50, ge=1, le=500),
     user: dict = Depends(get_current_user)
 ):
     conn = get_connection()
     cursor = conn.cursor()
-    
-    query = """
+
+    select_sql = """
     SELECT r.*, d.name as department_name, p.full_name as requester_name,
            dec.full_name as decided_by_name,
            COALESCE(lc.line_count, 0) as line_count
@@ -52,21 +68,34 @@ def list_requisitions(
         FROM requisition_lines
         GROUP BY requisition_id
     ) lc ON lc.requisition_id = r.id
-    WHERE r.deleted_at IS NULL
     """
-    params = []
-    
+
     # Employee can only view their own PRs unless they have procurement capability
+    where = "r.deleted_at IS NULL"
+    params = []
     if user["role"] == "employee" and not user.get("can_procure"):
-        query += " AND r.requested_by = ?"
+        where += " AND r.requested_by = ?"
         params.append(user["id"])
-        
-    if status_filter:
-        query += " AND r.status = ?"
-        params.append(status_filter)
-        
-    query += " ORDER BY r.created_at DESC"
-    cursor.execute(query, params)
+    where += _status_filter_clause("r.status", status_filter, params)
+
+    if page is not None:
+        total = cursor.execute(
+            f"SELECT COUNT(*) FROM requisitions r WHERE {where}", params
+        ).fetchone()[0]
+        cursor.execute(
+            select_sql + f" WHERE {where} ORDER BY r.created_at DESC LIMIT ? OFFSET ?",
+            params + [page_size, (page - 1) * page_size],
+        )
+        rows = [dict(row) for row in cursor.fetchall()]
+        return {
+            "items": rows,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "has_more": page * page_size < total,
+        }
+
+    cursor.execute(select_sql + f" WHERE {where} ORDER BY r.created_at DESC", params)
     return [dict(row) for row in cursor.fetchall()]
 
 @router.get("/{req_id}")
