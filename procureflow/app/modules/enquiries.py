@@ -8,7 +8,7 @@ from ..core.security import get_current_user
 from ..core.permissions import require_procure_access, require_manager
 from ..core.numbering import generate_document_number
 from ..core.audit import log_audit
-from .requisitions import refresh_requisition_status
+from .requisitions import refresh_requisition_status, release_stale_requisition_lines
 
 router = APIRouter(prefix="/api/v1/enquiries", tags=["enquiries"])
 
@@ -260,8 +260,10 @@ def create_enquiry(payload: EnquiryCreate, request: Request, user: dict = Depend
     ordered_req_line_ids = []
     
     with conn:
+        cursor = conn.cursor()
+        release_stale_requisition_lines(cursor)
         if payload.requisition_id:
-            cursor = conn.cursor()
+            refresh_requisition_status(cursor, payload.requisition_id, now)
             cursor.execute("SELECT status FROM requisitions WHERE id = ? AND deleted_at IS NULL", (payload.requisition_id,))
             source_req = cursor.fetchone()
             if not source_req or source_req["status"] not in {"approved", "in_progress"}:

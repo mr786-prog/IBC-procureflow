@@ -10,7 +10,7 @@ from ..core.security import get_current_user
 from ..core.permissions import require_procure_access, require_manager, check_po_approval_segregation
 from ..core.numbering import generate_document_number
 from ..core.audit import log_audit
-from .requisitions import refresh_requisition_status
+from .requisitions import refresh_requisition_status, release_stale_requisition_lines
 
 router = APIRouter(prefix="/api/v1/purchase-orders", tags=["purchase-orders"])
 
@@ -291,6 +291,10 @@ def create_po(payload: POCreate, request: Request, user: dict = Depends(get_curr
         raise HTTPException(status_code=422, detail="Invalid purchase order source type.")
         
     conn = get_connection()
+    cursor = conn.cursor()
+    release_stale_requisition_lines(cursor)
+    if payload.source_requisition_id:
+        refresh_requisition_status(cursor, payload.source_requisition_id, datetime.now(timezone.utc).isoformat())
     vendor = conn.execute("SELECT id FROM vendors WHERE id = ? AND active = 1", (payload.vendor_id,)).fetchone()
     if not vendor:
         raise HTTPException(status_code=422, detail="Selected vendor is invalid or inactive.")

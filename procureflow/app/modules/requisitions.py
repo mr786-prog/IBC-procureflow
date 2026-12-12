@@ -46,6 +46,36 @@ def _status_filter_clause(column: str, status_filter: Optional[str], params: lis
     return f" AND {column} IN ({','.join('?' for _ in statuses)})"
 
 
+def release_stale_requisition_lines(cursor) -> None:
+    """Release requisition lines whose covering documents were deleted.
+
+    Lines stuck at 'enquired' with no live enquiry, or 'ordered' with no
+    live PO, are moved back to 'open' (or 'enquired' when a live enquiry
+    still covers them). Repairs data left behind by deletes that happened
+    before status reversion existed.
+    """
+    cursor.execute("""
+        UPDATE requisition_lines SET procure_status = 'open'
+        WHERE procure_status = 'enquired' AND NOT EXISTS (
+            SELECT 1 FROM enquiry_lines el
+            JOIN enquiries e ON e.id = el.enquiry_id
+            WHERE el.requisition_line_id = requisition_lines.id AND e.deleted_at IS NULL
+        )
+    """)
+    cursor.execute("""
+        UPDATE requisition_lines SET procure_status = CASE WHEN EXISTS (
+            SELECT 1 FROM enquiry_lines el
+            JOIN enquiries e ON e.id = el.enquiry_id
+            WHERE el.requisition_line_id = requisition_lines.id AND e.deleted_at IS NULL
+        ) THEN 'enquired' ELSE 'open' END
+        WHERE procure_status = 'ordered' AND NOT EXISTS (
+            SELECT 1 FROM po_lines pl
+            JOIN purchase_orders po ON po.id = pl.purchase_order_id
+            WHERE pl.requisition_line_id = requisition_lines.id AND po.deleted_at IS NULL
+        )
+    """)
+
+
 def refresh_requisition_status(cursor, requisition_id: str, now: str) -> None:
     """Recompute a requisition's status from its lines' procure_status.
 
