@@ -32,6 +32,40 @@ class GRNCreate(BaseModel):
 class GRNVoidAction(BaseModel):
     reason: str
 
+
+def _sync_po_receipt_state(cursor, po_id: str, now: str) -> None:
+    """Rebuild po_lines.received_qty and PO status from live GRNs.
+
+    Counts only GRNs that are neither deleted nor voided, so quantities
+    posted by removed receipts stop counting. Also repairs state left
+    behind by GRNs deleted before reversion existed.
+    """
+    cursor.execute("""
+        UPDATE po_lines SET received_qty = COALESCE((
+            SELECT SUM(gl.accepted_qty) FROM grn_lines gl
+            JOIN grns g ON g.id = gl.grn_id
+            WHERE gl.po_line_id = po_lines.id AND g.deleted_at IS NULL AND g.status != 'voided'
+        ), 0)
+        WHERE purchase_order_id = ?
+    """, (po_id,))
+    totals = cursor.execute("""
+        SELECT SUM(quantity) AS total_ordered, SUM(received_qty) AS total_received
+        FROM po_lines WHERE purchase_order_id = ?
+    """, (po_id,)).fetchone()
+    tot_ordered, tot_rec = totals["total_ordered"] or 0.0, totals["total_received"] or 0.0
+    po = cursor.execute("SELECT status FROM purchase_orders WHERE id = ?", (po_id,)).fetchone()
+    if not po or po["status"] not in {"approved", "sent", "part_received", "received"}:
+        return
+    if tot_ordered > 0 and tot_rec >= tot_ordered:
+        new_status = "received"
+    elif tot_rec > 0:
+        new_status = "part_received"
+    else:
+        new_status = po["status"] if po["status"] == "approved" else "sent"
+    if new_status != po["status"]:
+        cursor.execute("UPDATE purchase_orders SET status = ?, updated_at = ? WHERE id = ?", (new_status, now, po_id))
+
+
 @router.get("")
 def list_grns(
     po_id: Optional[str] = None,
@@ -113,7 +147,11 @@ def post_grn(payload: GRNCreate, request: Request, user: dict = Depends(get_curr
         
     conn = get_connection()
     cursor = conn.cursor()
-    
+
+    # Sync receipt quantities/status from live GRNs first so POs whose
+    # receipts were deleted (or voided) become receivable again.
+    _sync_po_receipt_state(cursor, payload.purchase_order_id, datetime.now(timezone.utc).isoformat())
+
     # Verify PO status
     cursor.execute("SELECT status, number FROM purchase_orders WHERE id = ?", (payload.purchase_order_id,))
     po_row = cursor.fetchone()
@@ -278,6 +316,8 @@ def delete_grn(grn_id: str, request: Request, user: dict = Depends(get_current_u
     now = datetime.now(timezone.utc).isoformat()
     with conn:
         conn.execute("UPDATE grns SET deleted_at = ? WHERE id = ?", (now, grn_id))
+        # Reverse the receipt's effect so the PO can receive again.
+        _sync_po_receipt_state(cursor, grn["purchase_order_id"], now)
         log_audit(
             action="grn.delete",
             entity_type="grn",
