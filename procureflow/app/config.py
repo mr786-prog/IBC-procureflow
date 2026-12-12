@@ -89,8 +89,8 @@ class Settings(BaseModel):
 
     # Session / Auth
     SESSION_COOKIE_NAME: str = "procureflow_session"
-    SESSION_IDLE_MINUTES_MANAGER:  int  = int(os.getenv("SESSION_IDLE_MINUTES_MANAGER",  "30"))
-    SESSION_IDLE_MINUTES_EMPLOYEE: int  = int(os.getenv("SESSION_IDLE_MINUTES_EMPLOYEE", "60"))
+    SESSION_IDLE_MINUTES_MANAGER:  int  = int(os.getenv("SESSION_IDLE_MINUTES_MANAGER",  "180"))
+    SESSION_IDLE_MINUTES_EMPLOYEE: int  = int(os.getenv("SESSION_IDLE_MINUTES_EMPLOYEE", "240"))
     ALLOW_PASSWORD_LOGIN: bool = os.getenv("ALLOW_PASSWORD_LOGIN", "true").lower() in ("true", "1")
     SESSION_COOKIE_SECURE: bool = os.getenv("SESSION_COOKIE_SECURE", "false").lower() in ("true", "1")
 
