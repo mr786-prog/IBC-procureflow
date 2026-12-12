@@ -24,10 +24,10 @@ def _build_export_spec(entity: str, *, is_postgres: bool):
 
     specs = {
         "requisitions": (
-            f"SELECT r.number, d.name AS department, p.full_name AS requester, r.required_by, r.purpose, r.priority, r.status, "
+            f"SELECT r.number, d.name AS department, p.full_name AS requester, v.name AS vendor, r.required_by, r.purpose, r.priority, r.status, "
             f"(SELECT {pr_agg} FROM requisition_lines rl WHERE rl.requisition_id=r.id) AS items "
-            "FROM requisitions r JOIN departments d ON d.id=r.department_id JOIN profiles p ON p.id=r.requested_by WHERE r.deleted_at IS NULL ORDER BY r.created_at DESC",
-            [("PR Number", "number"), ("Department", "department"), ("Requester", "requester"), ("Required By", "required_by"), ("Purpose", "purpose"), ("Priority", "priority"), ("Status", "status"), ("Items", "items")], "pr"),
+            "FROM requisitions r JOIN departments d ON d.id=r.department_id JOIN profiles p ON p.id=r.requested_by LEFT JOIN vendors v ON v.id=r.vendor_id WHERE r.deleted_at IS NULL ORDER BY r.created_at DESC",
+            [("PR Number", "number"), ("Department", "department"), ("Requester", "requester"), ("Vendor", "vendor"), ("Required By", "required_by"), ("Purpose", "purpose"), ("Priority", "priority"), ("Status", "status"), ("Items", "items")], "pr"),
         "enquiries": (
             f"SELECT e.number, e.subject, e.status, e.terms, v.name AS awarded_vendor, p.full_name AS created_by, "
             f"(SELECT {enq_agg} FROM enquiry_lines el WHERE el.enquiry_id=e.id) AS items "

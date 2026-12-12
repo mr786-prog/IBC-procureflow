@@ -223,6 +223,8 @@ class VendorCreate(BaseModel):
 def list_vendors(
     q: Optional[str] = None,
     active_only: bool = True,
+    page: Optional[int] = Query(None, ge=1),
+    page_size: int = Query(100, ge=1, le=500),
     user: dict = Depends(get_current_user)
 ):
     require_procure_access(user)
@@ -233,10 +235,17 @@ def list_vendors(
     if active_only:
         query += " AND active = 1"
     if q:
-        query += " AND (name LIKE ? OR contact_person LIKE ? OR gstin LIKE ?)"
+        query += " AND (name LIKE ? OR contact_person LIKE ? OR email LIKE ? OR phone LIKE ? OR gstin LIKE ?)"
         term = f"%{q.strip()}%"
-        params.extend([term, term, term])
+        params.extend([term] * 5)
     query += " ORDER BY name ASC"
+
+    if page is not None:
+        total = cursor.execute("SELECT COUNT(*) FROM vendors WHERE " + query.split(" WHERE ", 1)[1].split(" ORDER BY ")[0], params).fetchone()[0]
+        cursor.execute(query + " LIMIT ? OFFSET ?", params + [page_size, (page - 1) * page_size])
+        rows = [dict(r) for r in cursor.fetchall()]
+        return {"items": rows, "total": total, "page": page, "page_size": page_size, "has_more": page * page_size < total}
+
     cursor.execute(query, params)
     return [dict(r) for r in cursor.fetchall()]
 

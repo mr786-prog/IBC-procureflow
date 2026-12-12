@@ -534,7 +534,10 @@ async function renderDashboard(container) {
 
 // 2. NEW REQUISITION FORM
 async function renderNewRequisition(container) {
-  const depts = await apiRequest("/api/v1/departments");
+  const [depts, vendors] = await Promise.all([
+    apiRequest("/api/v1/departments"),
+    apiRequest("/api/v1/vendors").catch(() => [])
+  ]);
   window.employeeCatalogItems = [];
 
   container.innerHTML = `
@@ -557,6 +560,13 @@ async function renderNewRequisition(container) {
               <option value="normal">Normal</option>
               <option value="urgent">Urgent</option>
               <option value="low">Low</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Preferred Vendor (optional)</label>
+            <select id="pr-vendor" class="form-select">
+              <option value="">No specific vendor</option>
+              ${vendors.map(v => `<option value="${escapeHtml(v.id)}">${escapeHtml(v.name)}</option>`).join("")}
             </select>
           </div>
         </div>
@@ -744,6 +754,7 @@ window.savePR = async function(submitImmediately) {
   const department_id = document.getElementById("pr-dept").value;
   const required_by = document.getElementById("pr-required-by").value;
   const priority = document.getElementById("pr-priority").value;
+  const vendor_id = document.getElementById("pr-vendor")?.value || null;
   const purpose = document.getElementById("pr-purpose").value;
   const approval_required = document.querySelector('input[name="pr-approval"]:checked').value === "true";
 
@@ -770,7 +781,7 @@ window.savePR = async function(submitImmediately) {
   try {
     const res = await apiRequest("/api/v1/requisitions", {
       method: "POST",
-      body: JSON.stringify({ department_id, required_by, priority, purpose, approval_required, lines })
+      body: JSON.stringify({ department_id, required_by, priority, vendor_id, purpose, approval_required, lines })
     });
 
     if (submitImmediately) {
@@ -804,17 +815,19 @@ async function renderMyRequisitions(container) {
               <th>PR Number</th>
               <th>Required By</th>
               <th>Purpose</th>
+              <th>Vendor</th>
               <th>Status</th>
               <th>Line Items</th>
               <th>Actions</th>
             </tr>
           </thead>
           <tbody>
-            ${prs.length === 0 ? '<tr><td colspan="6" style="text-align:center; color:#64748b;">No requisitions found.</td></tr>' : prs.map(r => `
+            ${prs.length === 0 ? '<tr><td colspan="7" style="text-align:center; color:#64748b;">No requisitions found.</td></tr>' : prs.map(r => `
               <tr>
                 <td><strong>${escapeHtml(r.number)}</strong></td>
                 <td>${formatDate(r.required_by)}</td>
                 <td>${escapeHtml(r.purpose)}</td>
+                <td>${escapeHtml(r.vendor_name || '-')}</td>
                 <td>${renderStatusBadge(r.status)}</td>
                 <td>${r.line_count} item(s)</td>
                 <td>
@@ -878,6 +891,7 @@ window.viewMyPRDetail = async function(prId) {
         <div><strong>Required By:</strong> ${formatDate(pr.required_by)}</div>
       </div>
       <div><strong>Purpose:</strong> ${escapeHtml(pr.purpose)}</div>
+      <div style="margin-top:6px;"><strong>Vendor:</strong> ${escapeHtml(pr.vendor_name || '-')}</div>
       ${pr.decision_note ? `<div style="margin-top:6px; padding:8px; background:#fee2e2; border-radius:4px; color:#b91c1c;"><strong>Manager Note:</strong> ${escapeHtml(pr.decision_note)}</div>` : ''}
     </div>
 
@@ -971,7 +985,7 @@ window.filterCatalogue = function(term) {
 };
 
 window.changeCataloguePage = async function(delta) {
-  const page = Math.max(1, (window.employeeCataloguePage || 1) + delta);
+  const page = Math.max(1, (window.employeeCataloguePage ?? 1) + delta);
   const params = new URLSearchParams({page:String(page),page_size:"100"});
   if (window.employeeCatalogueQuery) params.set("q",window.employeeCatalogueQuery);
   const data = await apiRequest(`/api/v1/items?${params}`);

@@ -510,6 +510,7 @@ def _apply_schema_and_seed(conn, *, is_postgres: bool, should_seed: bool):
             department_id TEXT NOT NULL,
             requested_by  TEXT NOT NULL,
             required_by   TEXT NOT NULL,
+            vendor_id     TEXT,
             purpose       TEXT NOT NULL,
             priority      TEXT NOT NULL DEFAULT 'normal',
             status        TEXT NOT NULL CHECK(status IN (
@@ -526,11 +527,14 @@ def _apply_schema_and_seed(conn, *, is_postgres: bool, should_seed: bool):
             updated_at    TEXT NOT NULL,
             FOREIGN KEY (department_id) REFERENCES departments(id),
             FOREIGN KEY (requested_by)  REFERENCES profiles(id),
-            FOREIGN KEY (decided_by)    REFERENCES profiles(id)
+            FOREIGN KEY (decided_by)    REFERENCES profiles(id),
+            FOREIGN KEY (vendor_id)     REFERENCES vendors(id)
         );
         """)
         if "approval_required" not in _table_columns(cursor, "requisitions"):
             cursor.execute("ALTER TABLE requisitions ADD COLUMN approval_required INTEGER NOT NULL DEFAULT 1")
+        if "vendor_id" not in _table_columns(cursor, "requisitions"):
+            cursor.execute("ALTER TABLE requisitions ADD COLUMN vendor_id TEXT")
 
         # 9. Requisition Lines
         cursor.execute("""

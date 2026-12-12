@@ -391,6 +391,7 @@ async function renderRequisitions(container) {
               <th>PR Number</th>
               <th>Department</th>
               <th>Requester</th>
+              <th>Vendor</th>
               <th>Required By</th>
               <th>Priority</th>
               <th>Status</th>
@@ -399,11 +400,12 @@ async function renderRequisitions(container) {
             </tr>
           </thead>
           <tbody>
-            ${prs.length === 0 ? '<tr><td colspan="8" style="text-align:center; color:#64748b;">No purchase requisitions yet.</td></tr>' : prs.map(r => `
+            ${prs.length === 0 ? '<tr><td colspan="9" style="text-align:center; color:#64748b;">No purchase requisitions yet.</td></tr>' : prs.map(r => `
               <tr>
                 <td><strong>${escapeHtml(r.number)}</strong></td>
                 <td>${escapeHtml(r.department_name)}</td>
                 <td>${escapeHtml(r.requester_name)}</td>
+                <td>${escapeHtml(r.vendor_name || '-')}</td>
                 <td>${formatDate(r.required_by)}</td>
                 <td><span style="text-transform:capitalize; font-weight:600;">${escapeHtml(r.priority)}</span></td>
                 <td>${renderStatusBadge(r.status)}</td>
@@ -433,7 +435,7 @@ window.changePRsPage = function(delta) {
 window.managerItemsPage = 1;
 window.managerItemsQuery = "";
 window.changeItemsPage = async function(delta) {
-  const page = Math.max(1, (window.managerItemsPage || 1) + delta);
+  const page = Math.max(1, (window.managerItemsPage ?? 1) + delta);
   const query = new URLSearchParams({active_only:"false",page:String(page),page_size:"100"});
   if (window.managerItemsQuery) query.set("q", window.managerItemsQuery);
   const data = await apiRequest(`/api/v1/items?${query}`);
@@ -1031,25 +1033,35 @@ function renderVendorRows(vendors) {
                 <td><code>${escapeHtml(v.gstin || '-')}</code></td>
                 <td>${escapeHtml(v.state_code || '27')}</td>
                 <td>${escapeHtml(v.default_payment_terms || '30 Days Net')}</td>
-                <td><button class="btn btn-danger btn-sm" onclick="deleteVendorAction(${jsArg(v.id)}, ${jsArg(v.name)})">Delete</button></td>
+                <td>${v.active ? `<button class="btn btn-danger btn-sm" onclick="deleteVendorAction(${jsArg(v.id)}, ${jsArg(v.name)})">Delete</button>` : '<span class="badge badge-rejected">Inactive</span>'}</td>
               </tr>
             `).join("");
 }
 
-let vendorsSearchTimer = null;
+window.vendorsPage = 1;
+window.vendorsQuery = "";
+window.changeVendorsPage = async function(delta) {
+  const page = Math.max(1, (window.vendorsPage ?? 1) + delta);
+  const query = new URLSearchParams({active_only:"false",page:String(page),page_size:"100"});
+  if (window.vendorsQuery) query.set("q", window.vendorsQuery);
+  const data = await apiRequest(`/api/v1/vendors?${query}`);
+  window.vendorsPage = page;
+  const body = document.querySelector("#vendors-table tbody");
+  if (body) body.innerHTML = renderVendorRows(data.items);
+  const controls = document.getElementById("vendors-page-controls");
+  if (controls) controls.innerHTML = `<span>${data.total.toLocaleString()} vendors, page ${page}</span><div style="display:flex;gap:8px;"><button class="btn btn-secondary btn-sm" onclick="changeVendorsPage(-1)" ${page<=1?'disabled':''}>Previous</button><button class="btn btn-secondary btn-sm" onclick="changeVendorsPage(1)" ${page*data.page_size>=data.total?'disabled':''}>Next</button></div>`;
+};
 
 window.searchVendors = function(term) {
-  clearTimeout(vendorsSearchTimer);
-  vendorsSearchTimer = setTimeout(async () => {
-    const q = (term || "").trim();
-    const vendors = await apiRequest(`/api/v1/vendors${q ? `?q=${encodeURIComponent(q)}` : ""}`);
-    const body = document.querySelector("#vendors-table tbody");
-    if (body) body.innerHTML = renderVendorRows(vendors);
-  }, 250);
+  window.vendorsQuery = term || "";
+  window.vendorsPage = 0;
+  window.changeVendorsPage(1);
 };
 
 async function renderVendors(container) {
-  const vendors = await apiRequest("/api/v1/vendors");
+  const data = await apiRequest("/api/v1/vendors?active_only=false&page=1&page_size=100");
+  window.vendorsPage = 1;
+  window.vendorsQuery = "";
 
   container.innerHTML = `
     <div class="page-header">
@@ -1073,10 +1085,11 @@ async function renderVendors(container) {
             </tr>
           </thead>
           <tbody>
-            ${renderVendorRows(vendors)}
+            ${renderVendorRows(data.items)}
           </tbody>
         </table>
       </div>
+      <div id="vendors-page-controls" style="padding:12px;display:flex;justify-content:space-between;align-items:center;"><span>${data.total.toLocaleString()} vendors, page 1</span><div style="display:flex;gap:8px;"><button class="btn btn-secondary btn-sm" onclick="changeVendorsPage(-1)" disabled>Previous</button><button class="btn btn-secondary btn-sm" onclick="changeVendorsPage(1)" ${data.total <= data.page_size ? 'disabled' : ''}>Next</button></div></div>
     </div>
   `;
 }
@@ -1454,6 +1467,7 @@ window.viewPRDetail = async function(prId) {
         <div><strong>Status:</strong> ${renderStatusBadge(pr.status)}</div>
       </div>
       <div style="margin-top:6px;"><strong>Requester:</strong> ${escapeHtml(pr.requester_name)}</div>
+      <div style="margin-top:6px;"><strong>Vendor:</strong> ${escapeHtml(pr.vendor_name || '-')}</div>
       <div style="margin-top:6px;"><strong>Required By:</strong> ${formatDate(pr.required_by)}</div>
       <div style="margin-top:6px;"><strong>Purpose:</strong> ${escapeHtml(pr.purpose)}</div>
       ${pr.decision_note ? `<div style="margin-top:6px; color:#b91c1c;"><strong>Decision Note:</strong> ${escapeHtml(pr.decision_note)}</div>` : ''}
@@ -1632,7 +1646,10 @@ window.purgeTrash = async function() {
 let mgrPRRowCounter = 0;
 
 window.openCreatePRModal = async function() {
-  const depts = await apiRequest("/api/v1/departments");
+  const [depts, vendors] = await Promise.all([
+    apiRequest("/api/v1/departments"),
+    apiRequest("/api/v1/vendors")
+  ]);
   window.mgrPRItemsMaster = [];
 
   const nextWeek = new Date();
@@ -1659,6 +1676,13 @@ window.openCreatePRModal = async function() {
             <option value="high">High</option>
             <option value="urgent">Urgent</option>
             <option value="low">Low</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Preferred Vendor (optional)</label>
+          <select id="mgr-pr-vendor" class="form-select">
+            <option value="">No specific vendor</option>
+            ${vendors.map(v => `<option value="${escapeHtml(v.id)}">${escapeHtml(v.name)}</option>`).join("")}
           </select>
         </div>
       </div>
@@ -1834,6 +1858,7 @@ window.saveMgrPR = async function(submitImmediately) {
   const department_id = document.getElementById("mgr-pr-dept").value;
   const required_by = document.getElementById("mgr-pr-required-by").value;
   const priority = document.getElementById("mgr-pr-priority").value;
+  const vendor_id = document.getElementById("mgr-pr-vendor")?.value || null;
   const purpose = document.getElementById("mgr-pr-purpose").value.trim();
   const approval_required = false;
 
@@ -1863,7 +1888,7 @@ window.saveMgrPR = async function(submitImmediately) {
   try {
     const res = await apiRequest("/api/v1/requisitions", {
       method: "POST",
-      body: JSON.stringify({ department_id, required_by, priority, purpose, approval_required, lines })
+      body: JSON.stringify({ department_id, required_by, priority, vendor_id, purpose, approval_required, lines })
     });
     if (submitImmediately) {
       await apiRequest(`/api/v1/requisitions/${res.id}/submit`, { method: "POST" });

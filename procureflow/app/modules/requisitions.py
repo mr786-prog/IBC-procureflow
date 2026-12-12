@@ -23,6 +23,7 @@ class RequisitionLineItem(BaseModel):
 class RequisitionCreate(BaseModel):
     department_id: str
     required_by: str
+    vendor_id: Optional[str] = None
     purpose: str = ""
     priority: Literal["low", "normal", "high", "urgent"] = "normal"
     approval_required: bool = True
@@ -57,12 +58,13 @@ def list_requisitions(
 
     select_sql = """
     SELECT r.*, d.name as department_name, p.full_name as requester_name,
-           dec.full_name as decided_by_name,
+           dec.full_name as decided_by_name, v.name as vendor_name,
            COALESCE(lc.line_count, 0) as line_count
     FROM requisitions r
     JOIN departments d ON r.department_id = d.id
     JOIN profiles p ON r.requested_by = p.id
     LEFT JOIN profiles dec ON r.decided_by = dec.id
+    LEFT JOIN vendors v ON r.vendor_id = v.id
     LEFT JOIN (
         SELECT requisition_id, COUNT(*) AS line_count
         FROM requisition_lines
@@ -104,11 +106,12 @@ def get_requisition(req_id: str, user: dict = Depends(get_current_user)):
     cursor = conn.cursor()
     cursor.execute("""
     SELECT r.*, d.name as department_name, p.full_name as requester_name,
-           dec.full_name as decided_by_name
+           dec.full_name as decided_by_name, v.name as vendor_name
     FROM requisitions r
     JOIN departments d ON r.department_id = d.id
     JOIN profiles p ON r.requested_by = p.id
     LEFT JOIN profiles dec ON r.decided_by = dec.id
+    LEFT JOIN vendors v ON r.vendor_id = v.id
     WHERE r.id = ? AND r.deleted_at IS NULL
     """, (req_id,))
     row = cursor.fetchone()
@@ -198,6 +201,10 @@ def create_requisition(payload: RequisitionCreate, request: Request, user: dict 
     dept = conn.execute("SELECT id FROM departments WHERE id = ? AND active = 1", (payload.department_id,)).fetchone()
     if not dept:
         raise HTTPException(status_code=422, detail="Selected department is invalid or inactive.")
+    if payload.vendor_id:
+        vendor = conn.execute("SELECT id FROM vendors WHERE id = ? AND active = 1", (payload.vendor_id,)).fetchone()
+        if not vendor:
+            raise HTTPException(status_code=422, detail="Selected vendor is invalid or inactive.")
     req_id = f"pr-{uuid.uuid4().hex[:8]}"
     number = generate_document_number("PR", conn)
     now = datetime.now(timezone.utc).isoformat()
@@ -207,11 +214,11 @@ def create_requisition(payload: RequisitionCreate, request: Request, user: dict 
         conn.execute("""
         INSERT INTO requisitions (
             id, number, department_id, requested_by, required_by,
-            purpose, priority, approval_required, status, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?)
+            vendor_id, purpose, priority, approval_required, status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?)
         """, (
             req_id, number, payload.department_id, user["id"], payload.required_by,
-            payload.purpose, payload.priority, int(approval_required), now, now
+            payload.vendor_id, payload.purpose, payload.priority, int(approval_required), now, now
         ))
         
         conn.executemany("""
