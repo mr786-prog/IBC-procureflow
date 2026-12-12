@@ -10,6 +10,7 @@ from ..core.security import get_current_user
 from ..core.permissions import require_procure_access, require_manager, check_po_approval_segregation
 from ..core.numbering import generate_document_number
 from ..core.audit import log_audit
+from .requisitions import refresh_requisition_status
 
 router = APIRouter(prefix="/api/v1/purchase-orders", tags=["purchase-orders"])
 
@@ -192,7 +193,12 @@ def delete_po_line(po_id: str, line_id: str, request: Request, user: dict = Depe
         UPDATE purchase_orders SET subtotal = ?, tax_total = ?, grand_total = ?, updated_at = ? WHERE id = ?
         """, (subtotal, tax_total, grand_total, now, po_id))
         if req_line_id:
-            conn.execute("UPDATE requisition_lines SET procure_status = 'open' WHERE id = ?", (req_line_id,))
+            covered = cursor.execute("""
+                SELECT COUNT(*) FROM enquiry_lines el
+                JOIN enquiries e ON e.id = el.enquiry_id
+                WHERE el.requisition_line_id = ? AND e.deleted_at IS NULL
+            """, (req_line_id,)).fetchone()[0]
+            conn.execute("UPDATE requisition_lines SET procure_status = ? WHERE id = ?", ("enquired" if covered else "open", req_line_id))
         if requisition_id:
             open_lines = cursor.execute("""
             SELECT COUNT(*) FROM requisition_lines
@@ -229,6 +235,39 @@ def delete_po(po_id: str, request: Request, user: dict = Depends(get_current_use
     now = datetime.now(timezone.utc).isoformat()
     with conn:
         conn.execute("UPDATE purchase_orders SET deleted_at = ?, updated_at = ? WHERE id = ?", (now, now, po_id))
+        # Release requisition lines covered by this PO so the source
+        # document can be converted/ordered again. A line goes back to
+        # 'enquired' while a live enquiry still covers it, else 'open'.
+        po_req_lines = cursor.execute(
+            "SELECT requisition_line_id FROM po_lines WHERE purchase_order_id = ? AND requisition_line_id IS NOT NULL",
+            (po_id,),
+        ).fetchall()
+        affected_req_ids = set()
+        for req_line in po_req_lines:
+            req_line_id = req_line["requisition_line_id"]
+            covered = cursor.execute("""
+                SELECT COUNT(*) FROM enquiry_lines el
+                JOIN enquiries e ON e.id = el.enquiry_id
+                WHERE el.requisition_line_id = ? AND e.deleted_at IS NULL
+            """, (req_line_id,)).fetchone()[0]
+            cursor.execute(
+                "UPDATE requisition_lines SET procure_status = ? WHERE id = ?",
+                ("enquired" if covered else "open", req_line_id),
+            )
+            req_row = cursor.execute("SELECT requisition_id FROM requisition_lines WHERE id = ?", (req_line_id,)).fetchone()
+            if req_row:
+                affected_req_ids.add(req_row["requisition_id"])
+        # Restore the source enquiry so it can be converted to a PO again.
+        if po.get("source_enquiry_id"):
+            cursor.execute(
+                "UPDATE enquiries SET status = 'awarded', updated_at = ? WHERE id = ? AND status = 'converted' AND deleted_at IS NULL",
+                (now, po["source_enquiry_id"]),
+            )
+            enq_row = cursor.execute("SELECT requisition_id FROM enquiries WHERE id = ?", (po["source_enquiry_id"],)).fetchone()
+            if enq_row and enq_row["requisition_id"]:
+                affected_req_ids.add(enq_row["requisition_id"])
+        for req_id in affected_req_ids:
+            refresh_requisition_status(cursor, req_id, now)
         log_audit(
             action="purchase_order.delete",
             entity_type="purchase_order",

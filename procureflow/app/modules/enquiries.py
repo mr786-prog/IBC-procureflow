@@ -8,6 +8,7 @@ from ..core.security import get_current_user
 from ..core.permissions import require_procure_access, require_manager
 from ..core.numbering import generate_document_number
 from ..core.audit import log_audit
+from .requisitions import refresh_requisition_status
 
 router = APIRouter(prefix="/api/v1/enquiries", tags=["enquiries"])
 
@@ -200,6 +201,28 @@ def delete_enquiry(enq_id: str, request: Request, user: dict = Depends(get_curre
     now = datetime.now(timezone.utc).isoformat()
     with conn:
         conn.execute("UPDATE enquiries SET deleted_at = ?, updated_at = ? WHERE id = ?", (now, now, enq_id))
+        # Release requisition lines so the PR can be re-enquired.
+        # A line stays 'enquired' only while another live enquiry covers it.
+        req_line_ids = [
+            r["requisition_line_id"] for r in cursor.execute(
+                "SELECT requisition_line_id FROM enquiry_lines WHERE enquiry_id = ? AND requisition_line_id IS NOT NULL",
+                (enq_id,),
+            ).fetchall()
+        ]
+        affected_req_ids = set()
+        for req_line_id in req_line_ids:
+            still_used = cursor.execute("""
+                SELECT COUNT(*) FROM enquiry_lines el
+                JOIN enquiries e2 ON e2.id = el.enquiry_id
+                WHERE el.requisition_line_id = ? AND e2.deleted_at IS NULL
+            """, (req_line_id,)).fetchone()[0]
+            if still_used == 0:
+                cursor.execute("UPDATE requisition_lines SET procure_status = 'open' WHERE id = ?", (req_line_id,))
+            req_line = cursor.execute("SELECT requisition_id FROM requisition_lines WHERE id = ?", (req_line_id,)).fetchone()
+            if req_line:
+                affected_req_ids.add(req_line["requisition_id"])
+        for req_id in affected_req_ids:
+            refresh_requisition_status(cursor, req_id, now)
         log_audit(
             action="enquiry.delete",
             entity_type="enquiry",

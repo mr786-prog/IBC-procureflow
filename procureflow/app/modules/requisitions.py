@@ -46,6 +46,36 @@ def _status_filter_clause(column: str, status_filter: Optional[str], params: lis
     return f" AND {column} IN ({','.join('?' for _ in statuses)})"
 
 
+def refresh_requisition_status(cursor, requisition_id: str, now: str) -> None:
+    """Recompute a requisition's status from its lines' procure_status.
+
+    Called after enquiry/PO documents are deleted so the PR can be
+    re-enquired or re-ordered. Only downgrades 'in_progress'/'converted'
+    states; draft/submitted/rejected/cancelled are left untouched.
+    """
+    rows = cursor.execute(
+        "SELECT procure_status, COUNT(*) AS c FROM requisition_lines WHERE requisition_id = ? GROUP BY procure_status",
+        (requisition_id,),
+    ).fetchall()
+    counts = {r["procure_status"]: r["c"] for r in rows}
+    total = sum(counts.values())
+    if not total:
+        return
+    current = cursor.execute("SELECT status FROM requisitions WHERE id = ?", (requisition_id,)).fetchone()
+    if not current or current["status"] not in {"approved", "in_progress", "converted"}:
+        return
+    ordered = counts.get("ordered", 0)
+    enquired = counts.get("enquired", 0)
+    if ordered == total:
+        new_status = "converted"
+    elif ordered + enquired > 0:
+        new_status = "in_progress"
+    else:
+        new_status = "approved"
+    if new_status != current["status"]:
+        cursor.execute("UPDATE requisitions SET status = ?, updated_at = ? WHERE id = ?", (new_status, now, requisition_id))
+
+
 @router.get("")
 def list_requisitions(
     status_filter: Optional[str] = Query(None, alias="status"),

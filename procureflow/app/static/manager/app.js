@@ -521,7 +521,7 @@ window.openCreateEnquiryModal = async function() {
       </div>
     </div>
     <div id="mgr-enq-lines-container"></div>
-    <div class="form-group"><label class="form-label">Invite Vendors *</label><div style="max-height:180px;overflow:auto">${vendors.map(v => `<label style="display:block;margin:6px 0"><input type="checkbox" name="mgr-enq-vendor" value="${escapeHtml(v.id)}"> ${escapeHtml(v.name)}</label>`).join("")}</div></div>
+    <div class="form-group"><label class="form-label">Invite Vendors *</label><input type="search" class="form-input" style="margin-bottom:6px;" placeholder="Type to filter vendors..." oninput="filterVendorCheckboxes('mgr-enq-vendor-list', this.value)"><div id="mgr-enq-vendor-list" style="max-height:200px;overflow:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:2px;">${vendors.map(v => `<label style="display:flex;align-items:center;gap:6px;padding:5px 8px;border-radius:4px;cursor:pointer;"><input type="checkbox" name="mgr-enq-vendor" value="${escapeHtml(v.id)}"> <span>${escapeHtml(v.name)}</span></label>`).join("")}</div></div>
     <div style="display:flex;justify-content:flex-end;gap:8px"><button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button><button class="btn btn-primary">Create Enquiry</button></div></form>`);
   addMgrEnqLineRow();
   document.getElementById("mgr-enq-form").addEventListener("submit", async e => {
@@ -628,10 +628,10 @@ window.createEnquiryFromPRModal = async function(prId) {
   if (!vendors.length) { showToast('Add a vendor before creating an enquiry.', 'error'); return; }
   openModal(`Create Enquiry from ${pr.number}`, `<form id="pr-enquiry-form">
     <div class="form-group"><label class="form-label">Enquiry Subject *</label><input id="enq-subject" class="form-input" required value="RFQ for ${escapeHtml(pr.number)}"></div>
-    <div class="form-group"><label class="form-label">Invite Vendors *</label><select id="enq-vendors" class="form-select" multiple required size="${Math.min(vendors.length,5)}">${vendors.map(v=>`<option value="${escapeHtml(v.id)}">${escapeHtml(v.name)}</option>`).join('')}</select><small>Use Ctrl/Cmd to select multiple vendors.</small></div>
+    <div class="form-group"><label class="form-label">Invite Vendors *</label><input type="search" class="form-input" style="margin-bottom:6px;" placeholder="Type to filter vendors..." oninput="filterVendorCheckboxes('pr-enq-vendor-list', this.value)"><div id="pr-enq-vendor-list" style="max-height:200px;overflow:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:2px;">${vendors.map(v=>`<label style="display:flex;align-items:center;gap:6px;padding:5px 8px;border-radius:4px;cursor:pointer;"><input type="checkbox" name="pr-enq-vendor" value="${escapeHtml(v.id)}"> <span>${escapeHtml(v.name)}</span></label>`).join('')}</div></div>
     <div style="margin:12px 0;"><strong>Requisition lines</strong><ul>${pr.lines.filter(l=>l.procure_status==='open').map(l=>`<li>${escapeHtml(l.item_name_snapshot)} - ${l.quantity} ${escapeHtml(l.unit)}</li>`).join('') || '<li>No open requisition lines remain.</li>'}</ul></div>
     <div style="display:flex;justify-content:flex-end;gap:8px;"><button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button><button class="btn btn-primary">Create Enquiry</button></div></form>`);
-  document.getElementById('pr-enquiry-form').addEventListener('submit', async e=>{e.preventDefault(); const vendor_ids=[...document.getElementById('enq-vendors').selectedOptions].map(o=>o.value); if(!vendor_ids.length){showToast('Select at least one vendor.','error');return;} try {const result=await apiRequest('/api/v1/enquiries',{method:'POST',body:JSON.stringify({subject:document.getElementById('enq-subject').value,requisition_id:prId,vendor_ids})});showToast(`Enquiry ${result.number} created.`, 'success');closeModal();currentPage='enquiries';document.querySelectorAll('.nav-item').forEach(i=>i.classList.toggle('active',i.dataset.page==='enquiries'));renderCurrentPage();}catch(err){}});
+  document.getElementById('pr-enquiry-form').addEventListener('submit', async e=>{e.preventDefault(); const vendor_ids=[...document.querySelectorAll('input[name="pr-enq-vendor"]:checked')].map(x=>x.value); if(!vendor_ids.length){showToast('Select at least one vendor.','error');return;} try {const result=await apiRequest('/api/v1/enquiries',{method:'POST',body:JSON.stringify({subject:document.getElementById('enq-subject').value,requisition_id:prId,vendor_ids})});showToast(`Enquiry ${result.number} created.`, 'success');closeModal();currentPage='enquiries';document.querySelectorAll('.nav-item').forEach(i=>i.classList.toggle('active',i.dataset.page==='enquiries'));renderCurrentPage();}catch(err){}});
 };
 
 window.viewPRDetail = async function(prId) {
@@ -1896,6 +1896,15 @@ window.selectMgrPRVendor = function(index) {
   menu.hidden = true;
 };
 
+window.filterVendorCheckboxes = function(listId, term) {
+  const list = document.getElementById(listId);
+  if (!list) return;
+  const q = (term || "").trim().toLowerCase();
+  list.querySelectorAll("label").forEach(label => {
+    label.style.display = !q || label.textContent.toLowerCase().includes(q) ? "flex" : "none";
+  });
+};
+
 window.saveMgrPR = async function(submitImmediately) {
   const department_id = document.getElementById("mgr-pr-dept").value;
   const required_by = document.getElementById("mgr-pr-required-by").value;
@@ -1955,20 +1964,18 @@ window.submitPRAction = async function(prId) {
 let poLineRowCounter = 0;
 
 window.openCreatePOModal = async function() {
-  const [vendors, items] = await Promise.all([
-    apiRequest("/api/v1/vendors"),
-    apiRequest("/api/v1/items")
-  ]);
+  const items = await apiRequest("/api/v1/items");
 
   openModal("Create Purchase Order", `
     <form id="create-po-form">
       <div class="form-grid-2">
         <div class="form-group">
           <label class="form-label">Select Vendor *</label>
-          <select id="po-vendor" class="form-select" required>
-            <option value="">-- Choose Vendor --</option>
-            ${vendors.map(v => `<option value="${escapeHtml(v.id)}">${escapeHtml(v.name)} (${escapeHtml(v.gstin || 'No GSTIN')})</option>`).join("")}
-          </select>
+          <div style="position:relative;">
+            <input type="search" id="po-vendor-input" class="form-input" style="padding-right:36px;" placeholder="Type to search vendors..." onfocus="openPOVendorMenu(this)" oninput="searchPOVendorMenu(this)" autocomplete="off">
+            <div id="po-vendor-menu" hidden style="position:absolute;z-index:20;top:100%;left:0;right:0;max-height:240px;overflow:auto;background:#fff;border:1px solid #cbd5e1;border-radius:6px;box-shadow:0 8px 20px #0002;"></div>
+          </div>
+          <input type="hidden" id="po-vendor" value="">
         </div>
         <div class="form-group">
           <label class="form-label">Expected Delivery Date</label>
@@ -2013,6 +2020,10 @@ window.openCreatePOModal = async function() {
     e.preventDefault();
     const submitImmediately = e.submitter?.dataset?.submitPo === "true";
     const vendor_id = document.getElementById("po-vendor").value;
+    if (!vendor_id) {
+      showToast("Please select a vendor", "error");
+      return;
+    }
     const delivery_date = document.getElementById("po-delivery-date").value || null;
     const payment_terms = document.getElementById("po-payment-terms").value;
     const delivery_terms = document.getElementById("po-delivery-terms").value;
@@ -2059,6 +2070,50 @@ window.openCreatePOModal = async function() {
       // Toast handled
     }
   });
+};
+
+let poVendorMatches = [];
+
+window.openPOVendorMenu = function(input) {
+  const menu = document.getElementById("po-vendor-menu");
+  if (!menu) return;
+  menu.hidden = false;
+  if (menu.innerHTML === "") loadPOVendors(input.value.trim());
+};
+
+window.searchPOVendorMenu = function(input) {
+  document.getElementById("po-vendor").value = "";
+  const menu = document.getElementById("po-vendor-menu");
+  if (!menu) return;
+  menu.hidden = false;
+  clearTimeout(input._vendorTimer);
+  input._vendorTimer = setTimeout(() => loadPOVendors(input.value.trim()), 90);
+};
+
+async function loadPOVendors(query) {
+  const menu = document.getElementById("po-vendor-menu");
+  if (!menu) return;
+  menu.innerHTML = '<div style="padding:10px;color:#64748b;font-size:12px;">Loading vendors...</div>';
+  try {
+    const params = new URLSearchParams({page:"1",page_size:"50"});
+    if (query) params.set("q", query);
+    const data = await apiRequest(`/api/v1/vendors?${params}`);
+    poVendorMatches = data.items || [];
+    menu.innerHTML = poVendorMatches.map((v, index) => `<button type="button" data-vendor-index="${index}" style="display:block;width:100%;text-align:left;padding:9px 10px;border:0;border-bottom:1px solid #f1f5f9;background:#fff;cursor:pointer;"><strong>${escapeHtml(v.name)}</strong><span style="color:#64748b;">${v.gstin ? ` (${escapeHtml(v.gstin)})` : ""}</span></button>`).join("") || '<div style="padding:10px;color:#64748b;font-size:12px;">No matching vendors.</div>';
+    menu.querySelectorAll("[data-vendor-index]").forEach(button => button.addEventListener("mousedown", event => { event.preventDefault(); selectPOVendor(Number(button.dataset.vendorIndex)); }));
+  } catch (_) {
+    menu.innerHTML = '<div style="padding:10px;color:#b91c1c;font-size:12px;">Could not load vendors.</div>';
+  }
+}
+
+window.selectPOVendor = function(index) {
+  const v = poVendorMatches[index];
+  const menu = document.getElementById("po-vendor-menu");
+  const input = document.getElementById("po-vendor-input");
+  if (!v || !menu || !input) return;
+  input.value = v.name;
+  document.getElementById("po-vendor").value = v.id;
+  menu.hidden = true;
 };
 
 window.addPOLineRow = function() {

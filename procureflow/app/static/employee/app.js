@@ -226,7 +226,7 @@ window.openEmployeeEnquiryModal = async function(sourcePRId = "") {
       </div>
     </div>
     <div id="emp-enq-lines-container"></div>
-    <div class="form-group"><label class="form-label">Invite Vendors *</label><div style="max-height:180px;overflow:auto">${vendors.map(v => `<label style="display:block;margin:6px 0"><input type="checkbox" name="emp-enq-vendor" value="${escapeHtml(v.id)}"> ${escapeHtml(v.name)}</label>`).join("")}</div></div>
+    <div class="form-group"><label class="form-label">Invite Vendors *</label><input type="search" class="form-input" style="margin-bottom:6px;" placeholder="Type to filter vendors..." oninput="filterVendorCheckboxes('emp-enq-vendor-list', this.value)"><div id="emp-enq-vendor-list" style="max-height:200px;overflow:auto;display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:2px;">${vendors.map(v => `<label style="display:flex;align-items:center;gap:6px;padding:5px 8px;border-radius:4px;cursor:pointer;"><input type="checkbox" name="emp-enq-vendor" value="${escapeHtml(v.id)}"> <span>${escapeHtml(v.name)}</span></label>`).join("")}</div></div>
     <div style="display:flex;justify-content:flex-end;gap:8px"><button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button><button class="btn btn-primary">Create Enquiry</button></div></form>`);
   document.getElementById("emp-enq-pr").value=sourcePRId;
   addEmpEnqLineRow();
@@ -333,18 +333,63 @@ window.changeEmpPOsPage = function(delta) {
 };
 
 window.openEmployeePOModal = async function() {
-  const [vendors, items] = await Promise.all([apiRequest("/api/v1/vendors"), apiRequest("/api/v1/items")]);
-  openModal("Create Purchase Order", `<form id="emp-po-form"><div class="form-grid-2"><div class="form-group"><label class="form-label">Vendor *</label><select id="emp-po-vendor" class="form-select" required><option value="">Select vendor</option>${vendors.map(v => `<option value="${escapeHtml(v.id)}">${escapeHtml(v.name)}</option>`).join("")}</select></div>
+  const items = await apiRequest("/api/v1/items");
+  openModal("Create Purchase Order", `<form id="emp-po-form"><div class="form-grid-2"><div class="form-group"><label class="form-label">Vendor *</label><div style="position:relative;"><input type="search" id="emp-po-vendor-input" class="form-input" style="padding-right:36px;" placeholder="Type to search vendors..." onfocus="openEmpPOVendorMenu(this)" oninput="searchEmpPOVendorMenu(this)" autocomplete="off"><div id="emp-po-vendor-menu" hidden style="position:absolute;z-index:20;top:100%;left:0;right:0;max-height:240px;overflow:auto;background:#fff;border:1px solid #cbd5e1;border-radius:6px;box-shadow:0 8px 20px #0002;"></div></div><input type="hidden" id="emp-po-vendor" value=""></div>
     <div class="form-group"><label class="form-label">Expected Delivery</label><input type="date" id="emp-po-date" class="form-input"></div></div>
     <div class="form-group"><label class="form-label">Item *</label><select id="emp-po-item" class="form-select" required>${items.map(i => `<option value="${escapeHtml(i.id)}" data-name="${escapeHtml(i.name)}" data-part="${escapeHtml(i.part_number||"")}" data-unit="${escapeHtml(i.unit)}">${escapeHtml(i.name)}</option>`).join("")}</select></div>
     <div class="form-grid-3"><div class="form-group"><label class="form-label">Quantity</label><input id="emp-po-qty" type="number" min="0.01" step="0.01" value="1" class="form-input" required></div><div class="form-group"><label class="form-label">Unit Rate</label><input id="emp-po-rate" type="number" min="0" step="0.01" value="0" class="form-input" required></div><div class="form-group"><label class="form-label">Tax %</label><input id="emp-po-tax" type="number" min="0" max="100" value="18" class="form-input" required></div></div>
     <div class="form-group"><label class="form-label">Approval</label><label style="margin-right:16px"><input type="radio" name="emp-po-approval" value="true" checked> Ask manager for approval</label><label><input type="radio" name="emp-po-approval" value="false"> No approval required</label></div>
     <div style="display:flex;justify-content:flex-end;gap:8px"><button type="button" class="btn btn-secondary" onclick="closeModal()">Cancel</button><button class="btn btn-primary">Create PO</button></div></form>`);
   document.getElementById("emp-po-form").addEventListener("submit", async e => {e.preventDefault(); const item=document.getElementById("emp-po-item").selectedOptions[0];
+    if (!document.getElementById("emp-po-vendor").value) { showToast("Please select a vendor", "error"); return; }
     try { const result=await apiRequest("/api/v1/purchase-orders",{method:"POST",body:JSON.stringify({vendor_id:document.getElementById("emp-po-vendor").value,delivery_date:document.getElementById("emp-po-date").value||null,approval_required:document.querySelector('input[name="emp-po-approval"]:checked').value==="true",lines:[{item_id:item.value,item_name:item.dataset.name,part_number:item.dataset.part,quantity:Number(document.getElementById("emp-po-qty").value),unit:item.dataset.unit,rate:Number(document.getElementById("emp-po-rate").value),tax_percent:Number(document.getElementById("emp-po-tax").value)}]})});
       await apiRequest(`/api/v1/purchase-orders/${result.id}/submit`,{method:"POST"}); showToast(`PO ${result.number} submitted.`,"success");closeModal();renderCurrentPage();} catch (_) {}
   });
 };
+let empPOVendorMatches = [];
+
+window.openEmpPOVendorMenu = function(input) {
+  const menu = document.getElementById("emp-po-vendor-menu");
+  if (!menu) return;
+  menu.hidden = false;
+  if (menu.innerHTML === "") loadEmpPOVendors(input.value.trim());
+};
+
+window.searchEmpPOVendorMenu = function(input) {
+  document.getElementById("emp-po-vendor").value = "";
+  const menu = document.getElementById("emp-po-vendor-menu");
+  if (!menu) return;
+  menu.hidden = false;
+  clearTimeout(input._vendorTimer);
+  input._vendorTimer = setTimeout(() => loadEmpPOVendors(input.value.trim()), 90);
+};
+
+async function loadEmpPOVendors(query) {
+  const menu = document.getElementById("emp-po-vendor-menu");
+  if (!menu) return;
+  menu.innerHTML = '<div style="padding:10px;color:#64748b;font-size:12px;">Loading vendors...</div>';
+  try {
+    const params = new URLSearchParams({page:"1",page_size:"50"});
+    if (query) params.set("q", query);
+    const data = await apiRequest(`/api/v1/vendors?${params}`);
+    empPOVendorMatches = data.items || [];
+    menu.innerHTML = empPOVendorMatches.map((v, index) => `<button type="button" data-vendor-index="${index}" style="display:block;width:100%;text-align:left;padding:9px 10px;border:0;border-bottom:1px solid #f1f5f9;background:#fff;cursor:pointer;"><strong>${escapeHtml(v.name)}</strong><span style="color:#64748b;">${v.gstin ? ` (${escapeHtml(v.gstin)})` : ""}</span></button>`).join("") || '<div style="padding:10px;color:#64748b;font-size:12px;">No matching vendors.</div>';
+    menu.querySelectorAll("[data-vendor-index]").forEach(button => button.addEventListener("mousedown", event => { event.preventDefault(); selectEmpPOVendor(Number(button.dataset.vendorIndex)); }));
+  } catch (_) {
+    menu.innerHTML = '<div style="padding:10px;color:#64748b;font-size:12px;">Vendors are not available for your account.</div>';
+  }
+}
+
+window.selectEmpPOVendor = function(index) {
+  const v = empPOVendorMatches[index];
+  const menu = document.getElementById("emp-po-vendor-menu");
+  const input = document.getElementById("emp-po-vendor-input");
+  if (!v || !menu || !input) return;
+  input.value = v.name;
+  document.getElementById("emp-po-vendor").value = v.id;
+  menu.hidden = true;
+};
+
 window.submitEmployeePO = async id => { try {await apiRequest(`/api/v1/purchase-orders/${id}/submit`,{method:"POST"});showToast("Purchase order submitted.","success");renderCurrentPage();}catch(_){} };
 
 window.viewEmployeePODetail = async function(poId) {
@@ -790,6 +835,15 @@ window.selectEmpPRVendor = function(index) {
   input.value = v.name;
   document.getElementById("pr-vendor").value = v.id;
   menu.hidden = true;
+};
+
+window.filterVendorCheckboxes = function(listId, term) {
+  const list = document.getElementById(listId);
+  if (!list) return;
+  const q = (term || "").trim().toLowerCase();
+  list.querySelectorAll("label").forEach(label => {
+    label.style.display = !q || label.textContent.toLowerCase().includes(q) ? "flex" : "none";
+  });
 };
 
 window.savePR = async function(submitImmediately) {
