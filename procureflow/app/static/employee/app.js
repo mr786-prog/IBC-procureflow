@@ -180,6 +180,10 @@ window.viewEmployeeEnquiryDetail = async function(enquiryId) {
   const enq = await apiRequest(`/api/v1/enquiries/${enquiryId}`);
   openModal(`Enquiry ${enq.number}`, `
     <p><strong>${escapeHtml(enq.subject)}</strong> ,  ${renderStatusBadge(enq.status)}</p>
+    <div style="display:flex;gap:8px;margin:8px 0 12px;">
+      <a class="btn btn-secondary btn-sm" href="/api/v1/enquiries/${enquiryId}/export?format=pdf" download>Download RFQ (PDF)</a>
+      <a class="btn btn-secondary btn-sm" href="/api/v1/enquiries/${enquiryId}/export?format=xlsx" download>Download RFQ (Excel)</a>
+    </div>
     <h4>Enquiry Lines</h4>
     <div class="table-responsive" style="margin-top:8px;">
       <table class="table"><thead><tr><th>Item</th><th>Qty</th><th>Unit</th><th>Action</th></tr></thead><tbody>
@@ -187,7 +191,7 @@ window.viewEmployeeEnquiryDetail = async function(enquiryId) {
       </tbody></table>
     </div>
     <h4 style="margin-top:16px;">Invited Vendors</h4>
-    <ul>${enq.vendors.map(v=>`<li>${escapeHtml(v.vendor_name)} ,  ${v.quotes.length} quote line(s)</li>`).join('') || '<li>No vendors invited.</li>'}</ul>`);
+    <ul>${enq.vendors.map(v=>`<li>${escapeHtml(v.vendor_name)} ,  ${v.quotes.length} quote line(s) <a href="/api/v1/enquiries/${enquiryId}/export?format=pdf&vendor_id=${v.vendor_id}" download style="font-size:11px;">(Download RFQ)</a></li>`).join('') || '<li>No vendors invited.</li>'}</ul>`);
 };
 
 window.deleteEmployeeEnquiryLine = async function(enquiryId, lineId, itemName) {

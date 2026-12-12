@@ -658,6 +658,10 @@ window.viewEnquiryDetail = async function(enquiryId) {
   const lineNames = Object.fromEntries(enq.lines.map(l=>[l.id,l.item_name_snapshot]));
   const quoteEditable = ['draft', 'sent', 'quoted'].includes(enq.status);
   openModal(`Enquiry ${enq.number}`, `<p><strong>${escapeHtml(enq.subject)}</strong> ,  ${renderStatusBadge(enq.status)}</p>
+    <div style="display:flex;gap:8px;margin:8px 0 12px;">
+      <a class="btn btn-secondary btn-sm" href="/api/v1/enquiries/${enquiryId}/export?format=pdf" download>Download RFQ (PDF)</a>
+      <a class="btn btn-secondary btn-sm" href="/api/v1/enquiries/${enquiryId}/export?format=xlsx" download>Download RFQ (Excel)</a>
+    </div>
     <h4>Enquiry Lines</h4>
     <div class="table-responsive" style="margin-top:8px;">
       <table class="table"><thead><tr><th>Item</th><th>Qty</th><th>Unit</th><th>Action</th></tr></thead><tbody>
@@ -675,7 +679,7 @@ window.viewEnquiryDetail = async function(enquiryId) {
       const canConvert = isAwardedVendor && complete;
       const total=v.quotes.reduce((sum,q)=>sum+(Number(q.quoted_rate||0)*Number(enq.lines.find(l=>l.id===q.enquiry_line_id)?.quantity||0)),0);
       const quoteSummary = v.quotes.map(q=>`${escapeHtml(lineNames[q.enquiry_line_id]||'Item')}: ${formatCurrency(q.quoted_rate)}${q.tax_percent ? ` + ${escapeHtml(q.tax_percent)}% GST` : ''}${q.lead_time_days ? ` ,  ${escapeHtml(q.lead_time_days)}d` : ''}`).join('<br>') || 'No quote recorded';
-      return `<tr><td><strong>${escapeHtml(v.vendor_name)}</strong><br><small style="color:#64748b;">${v.quotes.length}/${enq.lines.length} lines quoted</small></td><td>${quoteSummary}</td><td>${formatCurrency(total)}</td><td style="display:flex;gap:6px;flex-wrap:wrap;">
+      return `<tr><td><strong>${escapeHtml(v.vendor_name)}</strong><br><small style="color:#64748b;">${v.quotes.length}/${enq.lines.length} lines quoted</small><br><a href="/api/v1/enquiries/${enquiryId}/export?format=pdf&vendor_id=${v.vendor_id}" download style="font-size:11px;">Download RFQ for this vendor</a></td><td>${quoteSummary}</td><td>${formatCurrency(total)}</td><td style="display:flex;gap:6px;flex-wrap:wrap;">
         ${canEditQuote ? `<button class="btn btn-secondary btn-sm" onclick="recordVendorQuote('${enquiryId}', ${jsArg(v.vendor_id)}, ${jsArg(v.vendor_name)})">Record Quote</button>` : ''}
         ${canAward ? `<button class="btn btn-primary btn-sm" onclick="awardEnquiryVendor('${enquiryId}', ${jsArg(v.vendor_id)})">Award</button>` : ''}
         ${isAwardedVendor ? '<span class="badge badge-approved">Awarded</span>' : ''}

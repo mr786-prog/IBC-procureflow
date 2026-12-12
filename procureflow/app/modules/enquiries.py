@@ -1,7 +1,9 @@
+import csv
+import io
 import uuid
 from datetime import datetime, timezone
 from typing import Optional, List
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from ..core.db import get_connection
 from ..core.security import get_current_user
@@ -9,6 +11,7 @@ from ..core.permissions import require_procure_access, require_manager
 from ..core.numbering import generate_document_number
 from ..core.audit import log_audit
 from .requisitions import refresh_requisition_status, release_stale_requisition_lines
+from .reports import export_rows, csv_safe
 
 router = APIRouter(prefix="/api/v1/enquiries", tags=["enquiries"])
 
@@ -532,3 +535,164 @@ def convert_enquiry_to_po(enq_id: str, payload: ConvertEnquiryRequest, request: 
                   after_data={"number": number, "source_enquiry_id": enq_id},
                   ip=request.client.host if request.client else None, conn=conn, commit=False)
     return {"status": "success", "id": po_id, "number": number}
+
+
+@router.get("/{enq_id}/export")
+def export_enquiry(
+    enq_id: str,
+    format: str = Query("pdf", pattern="^(xlsx|pdf|csv)$"),
+    vendor_id: Optional[str] = Query(None),
+    user: dict = Depends(get_current_user),
+):
+    """Download a single enquiry as a vendor-facing RFQ document (PDF/Excel/CSV)."""
+    require_procure_access(user)
+    conn = get_connection()
+    cursor = conn.cursor()
+    row = cursor.execute("""
+        SELECT e.*, p.full_name as creator_name
+        FROM enquiries e JOIN profiles p ON e.created_by = p.id
+        WHERE e.id = ? AND e.deleted_at IS NULL
+    """, (enq_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Enquiry not found")
+    enq = dict(row)
+
+    vendor_name = None
+    if vendor_id:
+        vrow = cursor.execute("""
+            SELECT v.name FROM enquiry_vendors ev JOIN vendors v ON v.id = ev.vendor_id
+            WHERE ev.enquiry_id = ? AND ev.vendor_id = ?
+        """, (enq_id, vendor_id)).fetchone()
+        if vrow:
+            vendor_name = vrow["name"]
+    if not vendor_name and enq.get("awarded_vendor_id"):
+        vrow = cursor.execute("SELECT name FROM vendors WHERE id = ?", (enq["awarded_vendor_id"],)).fetchone()
+        vendor_name = vrow["name"] if vrow else None
+    if not vendor_name:
+        vrow = cursor.execute("""
+            SELECT v.name FROM enquiry_vendors ev JOIN vendors v ON v.id = ev.vendor_id
+            WHERE ev.enquiry_id = ? ORDER BY ev.sent_at LIMIT 1
+        """, (enq_id,)).fetchone()
+        vendor_name = vrow["name"] if vrow else "Vendor"
+
+    cursor.execute("SELECT * FROM enquiry_lines WHERE enquiry_id = ? ORDER BY id", (enq_id,))
+    lines = [dict(l) for l in cursor.fetchall()]
+    if not lines:
+        raise HTTPException(status_code=400, detail="Enquiry has no line items to export.")
+
+    safe_number = "".join(c if c.isalnum() or c in "-_" else "_" for c in enq["number"])
+    filename = f"RFQ_{safe_number}"
+    issue_date = (enq.get("created_at") or "")[:10]
+
+    # ── CSV: metadata block + lines table ──
+    if format == "csv":
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow(["REQUEST FOR QUOTATION"])
+        writer.writerow(["Enquiry Number", csv_safe(enq["number"])])
+        writer.writerow(["Date", issue_date])
+        writer.writerow(["To (Vendor)", csv_safe(vendor_name)])
+        writer.writerow(["Subject", csv_safe(enq.get("subject") or "")])
+        writer.writerow(["Terms", csv_safe(enq.get("terms") or "")])
+        writer.writerow([])
+        writer.writerow(["Item", "Quantity", "Unit"])
+        for i, line in enumerate(lines, start=1):
+            writer.writerow([i, csv_safe(line["item_name_snapshot"]), line["quantity"], csv_safe(line["unit"])])
+        return Response(
+            content="\ufeff" + output.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename}.csv"', "X-Content-Type-Options": "nosniff"},
+        )
+
+    # ── Flat-table fallback (used when Excel/PDF libs are unavailable) ──
+    flat_rows = [
+        {"item": f"{i}. {line['item_name_snapshot']}", "qty": line["quantity"], "unit": line["unit"]}
+        for i, line in enumerate(lines, start=1)
+    ]
+    flat_headers = ["Item", "Qty", "Unit"]
+    flat_fields = ["item", "qty", "unit"]
+
+    if format == "xlsx":
+        try:
+            from openpyxl import Workbook
+            output = io.BytesIO()
+            book = Workbook()
+            sheet = book.active
+            sheet.title = "RFQ"
+            sheet.append(["REQUEST FOR QUOTATION"])
+            sheet.append(["Enquiry Number", enq["number"]])
+            sheet.append(["Date", issue_date])
+            sheet.append(["To (Vendor)", vendor_name])
+            sheet.append(["Subject", enq.get("subject") or ""])
+            sheet.append(["Terms", enq.get("terms") or ""])
+            sheet.append([])
+            sheet.append(flat_headers)
+            for row in flat_rows:
+                sheet.append([row["item"], row["qty"], row["unit"]])
+            for column in sheet.columns:
+                letter = column[0].column_letter
+                sheet.column_dimensions[letter].width = min(40, max(12, max(len(str(c.value or "")) for c in column) + 2))
+            book.save(output)
+            return Response(
+                content=output.getvalue(),
+                media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                headers={"Content-Disposition": f'attachment; filename="{filename}.xlsx"', "X-Content-Type-Options": "nosniff"},
+            )
+        except ImportError:
+            return export_rows(flat_rows, flat_headers, flat_fields, "xlsx", filename)
+
+    # format == "pdf"
+    try:
+        from reportlab.lib import colors
+        from reportlab.lib.pagesizes import A4
+        from reportlab.lib.styles import ParagraphStyle
+        from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+        from html import escape as html_escape
+
+        output = io.BytesIO()
+        doc = SimpleDocTemplate(output, pagesize=A4, leftMargin=40, rightMargin=40, topMargin=40, bottomMargin=40)
+        title_style = ParagraphStyle("RfqTitle", fontName="Helvetica-Bold", fontSize=16, leading=20, textColor=colors.HexColor("#0f172a"))
+        meta_style = ParagraphStyle("RfqMeta", fontName="Helvetica", fontSize=10, leading=14, textColor=colors.HexColor("#334155"))
+        label_style = ParagraphStyle("RfqLabel", fontName="Helvetica-Bold", fontSize=10, leading=14, textColor=colors.HexColor("#0f172a"))
+        hdr_style = ParagraphStyle("RfqHdr", fontName="Helvetica-Bold", fontSize=9, leading=11, textColor=colors.white)
+        cell_style = ParagraphStyle("RfqCell", fontName="Helvetica", fontSize=9, leading=11, textColor=colors.HexColor("#1e293b"))
+
+        story = [
+            Paragraph("REQUEST FOR QUOTATION", title_style),
+            Spacer(1, 10),
+            Paragraph(f"<b>Enquiry Number:</b> {html_escape(enq['number'])}", meta_style),
+            Paragraph(f"<b>Date:</b> {html_escape(issue_date)}", meta_style),
+            Paragraph(f"<b>To (Vendor):</b> {html_escape(vendor_name)}", meta_style),
+            Paragraph(f"<b>Subject:</b> {html_escape(enq.get('subject') or '-')}", meta_style),
+            Paragraph(f"<b>Terms:</b> {html_escape(enq.get('terms') or '-')}", meta_style),
+            Spacer(1, 14),
+        ]
+        table_data = [[Paragraph("#", hdr_style), Paragraph("Item", hdr_style), Paragraph("Qty", hdr_style), Paragraph("Unit", hdr_style)]]
+        for i, line in enumerate(lines, start=1):
+            table_data.append([
+                Paragraph(str(i), cell_style),
+                Paragraph(html_escape(line["item_name_snapshot"]), cell_style),
+                Paragraph(str(line["quantity"]), cell_style),
+                Paragraph(html_escape(line["unit"] or ""), cell_style),
+            ])
+        table = Table(table_data, colWidths=[30, 330, 60, 90], repeatRows=1)
+        table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1e3a5f")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#cbd5e1")),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f1f5f9")]),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("TOPPADDING", (0, 0), (-1, -1), 5),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ("LEFTPADDING", (0, 0), (-1, -1), 6),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+        ]))
+        story.append(table)
+        doc.build(story)
+        return Response(
+            content=output.getvalue(),
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="{filename}.pdf"', "X-Content-Type-Options": "nosniff"},
+        )
+    except ImportError:
+        return export_rows(flat_rows, flat_headers, flat_fields, "pdf", filename)
