@@ -534,10 +534,7 @@ async function renderDashboard(container) {
 
 // 2. NEW REQUISITION FORM
 async function renderNewRequisition(container) {
-  const [depts, vendors] = await Promise.all([
-    apiRequest("/api/v1/departments"),
-    apiRequest("/api/v1/vendors").catch(() => [])
-  ]);
+  const depts = await apiRequest("/api/v1/departments");
   window.employeeCatalogItems = [];
 
   container.innerHTML = `
@@ -564,10 +561,11 @@ async function renderNewRequisition(container) {
           </div>
           <div class="form-group">
             <label class="form-label">Preferred Vendor (optional)</label>
-            <select id="pr-vendor" class="form-select">
-              <option value="">No specific vendor</option>
-              ${vendors.map(v => `<option value="${escapeHtml(v.id)}">${escapeHtml(v.name)}</option>`).join("")}
-            </select>
+            <div style="position:relative;">
+              <input type="search" id="pr-vendor-input" class="form-input" style="padding-right:36px;" placeholder="Type to search vendors..." onfocus="openEmpPRVendorMenu(this)" oninput="searchEmpPRVendorMenu(this)" autocomplete="off">
+              <div id="pr-vendor-menu" hidden style="position:absolute;z-index:20;top:100%;left:0;right:0;max-height:240px;overflow:auto;background:#fff;border:1px solid #cbd5e1;border-radius:6px;box-shadow:0 8px 20px #0002;"></div>
+            </div>
+            <input type="hidden" id="pr-vendor" value="">
           </div>
         </div>
 
@@ -748,6 +746,50 @@ window.searchEmpPRCatalogue = function(input, rowId) {
   menu.hidden = false;
   clearTimeout(row._catalogueTimer);
   row._catalogueTimer = setTimeout(() => loadEmpPRCatalogue(row, query, true), 90);
+};
+
+let empPRVendorMatches = [];
+
+window.openEmpPRVendorMenu = function(input) {
+  const menu = document.getElementById("pr-vendor-menu");
+  if (!menu) return;
+  menu.hidden = false;
+  if (menu.innerHTML === "") loadEmpPRVendors(input.value.trim());
+};
+
+window.searchEmpPRVendorMenu = function(input) {
+  document.getElementById("pr-vendor").value = "";
+  const menu = document.getElementById("pr-vendor-menu");
+  if (!menu) return;
+  menu.hidden = false;
+  clearTimeout(input._vendorTimer);
+  input._vendorTimer = setTimeout(() => loadEmpPRVendors(input.value.trim()), 90);
+};
+
+async function loadEmpPRVendors(query) {
+  const menu = document.getElementById("pr-vendor-menu");
+  if (!menu) return;
+  menu.innerHTML = '<div style="padding:10px;color:#64748b;font-size:12px;">Loading vendors...</div>';
+  try {
+    const params = new URLSearchParams({page:"1",page_size:"50"});
+    if (query) params.set("q", query);
+    const data = await apiRequest(`/api/v1/vendors?${params}`);
+    empPRVendorMatches = data.items || [];
+    menu.innerHTML = empPRVendorMatches.map((v, index) => `<button type="button" data-vendor-index="${index}" style="display:block;width:100%;text-align:left;padding:9px 10px;border:0;border-bottom:1px solid #f1f5f9;background:#fff;cursor:pointer;"><strong>${escapeHtml(v.name)}</strong><span style="color:#64748b;">${v.gstin ? ` (${escapeHtml(v.gstin)})` : ""}</span></button>`).join("") || '<div style="padding:10px;color:#64748b;font-size:12px;">No matching vendors.</div>';
+    menu.querySelectorAll("[data-vendor-index]").forEach(button => button.addEventListener("mousedown", event => { event.preventDefault(); selectEmpPRVendor(Number(button.dataset.vendorIndex)); }));
+  } catch (_) {
+    menu.innerHTML = '<div style="padding:10px;color:#64748b;font-size:12px;">Vendors are not available for your account.</div>';
+  }
+}
+
+window.selectEmpPRVendor = function(index) {
+  const v = empPRVendorMatches[index];
+  const menu = document.getElementById("pr-vendor-menu");
+  const input = document.getElementById("pr-vendor-input");
+  if (!v || !menu || !input) return;
+  input.value = v.name;
+  document.getElementById("pr-vendor").value = v.id;
+  menu.hidden = true;
 };
 
 window.savePR = async function(submitImmediately) {
